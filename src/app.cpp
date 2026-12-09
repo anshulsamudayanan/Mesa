@@ -14,6 +14,7 @@ constexpr wchar_t kControlClass[] = L"LiteWallControl";
 constexpr wchar_t kWallpaperClass[] = L"LiteWallWallpaper";
 constexpr UINT_PTR kTimerExitAfter = 1;
 constexpr UINT_PTR kTimerRebuild = 2;
+constexpr UINT_PTR kTimerRelease = 3;
 
 UINT g_taskbarCreatedMsg = 0;
 
@@ -23,6 +24,20 @@ bool EndsWithI(const std::wstring& s, const wchar_t* suffix) {
 }
 
 }  // namespace
+
+const wchar_t* PauseReasonText(PauseReason r) {
+    switch (r) {
+        case PauseReason::User: return L"paused";
+        case PauseReason::Battery: return L"paused (on battery)";
+        case PauseReason::Locked: return L"paused (screen locked)";
+        case PauseReason::DisplayOff: return L"paused (display off)";
+        case PauseReason::Suspended: return L"paused (sleeping)";
+        case PauseReason::Fullscreen: return L"paused (fullscreen app)";
+        case PauseReason::Occluded: return L"paused (desktop covered)";
+        case PauseReason::NoDevice: return L"error (no Direct3D device)";
+        default: return L"running";
+    }
+}
 
 int App::Run(HINSTANCE inst, const Options& opt) {
     inst_ = inst;
@@ -52,10 +67,11 @@ int App::Run(HINSTANCE inst, const Options& opt) {
         MessageBoxW(nullptr, L"LiteWall could not initialize Direct3D 11 or attach to the desktop.",
                     L"LiteWall", MB_ICONERROR);
     }
+    pause_.Start(control_);
     if (opt_.exitAfterSeconds > 0) {
         SetTimer(control_, kTimerExitAfter, static_cast<UINT>(opt_.exitAfterSeconds * 1000.0), nullptr);
     }
-    UpdateActiveState();
+    EvaluatePause();
 
     // Main loop: sleep in the kernel until either a window message arrives or
     // the frame timer fires. When nothing animates the timer isn't waited on,
@@ -77,6 +93,7 @@ int App::Run(HINSTANCE inst, const Options& opt) {
     }
 
     CancelWaitableTimer(timer_);
+    pause_.Stop();
     if (!opt_.reportPath.empty()) WriteReport();
     ReleaseGpuResources();
     DestroyTargets();
@@ -127,6 +144,10 @@ LRESULT CALLBACK App::WallpaperWndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 LRESULT App::HandleControlMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (pause_.HandleMessage(msg, wp, lp)) {
+        EvaluatePause();
+        return msg == WM_POWERBROADCAST ? TRUE : 0;
+    }
     if (g_taskbarCreatedMsg && msg == g_taskbarCreatedMsg) {
         // Explorer restarted: the WorkerW/Progman we were attached to is gone.
         Log(L"TaskbarCreated: re-attaching");
@@ -137,6 +158,7 @@ LRESULT App::HandleControlMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == kTimerExitAfter) { KillTimer(wnd, wp); PostQuitMessage(0); }
             else if (wp == kTimerRebuild) { KillTimer(wnd, wp); RebuildAll(); }
+            else if (wp == kTimerRelease) { KillTimer(wnd, wp); if (!rendering_) ReleaseForLongPause(); }
             return 0;
         case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
@@ -156,6 +178,7 @@ LRESULT App::HandleControlMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 bool App::CreateTargets() {
     DestroyTargets();
+    if (opt_.noLayered) host_.SetLayeredOverride(false);
     if (!host_.Attach(opt_.windowed)) { Log(L"Desktop attach failed"); return false; }
     Log(L"Host mode: %ls", HostModeName(host_.Mode()));
     std::vector<MonitorInfo> monitors = EnumerateMonitors();
@@ -188,7 +211,9 @@ void App::DestroyTargets() {
 bool App::CreateGpuResources() {
     if (targets_.empty() && !CreateTargets()) return false;
     if (!renderer_.CreateDevice()) return false;
-    const bool bitblt = host_.RequiresBitBltSwapChain();
+    bool bitblt = host_.RequiresBitBltSwapChain();
+    if (opt_.swapOverride == 1) bitblt = false;
+    if (opt_.swapOverride == 2) bitblt = true;
     for (RenderTarget& t : targets_) {
         if (!t.swap) renderer_.CreateTarget(t, bitblt, settings_.renderScale);
     }
@@ -223,12 +248,54 @@ bool App::LoadSource() {
 void App::RebuildAll() {
     ReleaseGpuResources();
     DestroyTargets();
+    gpuReleased_ = false;
     CreateGpuResources();
-    UpdateActiveState();
+    EvaluatePause();
     if (!rendering_) {
         // Paused, but make sure fresh windows show a frame rather than garbage.
         RenderFrame();
     }
+}
+
+PauseReason App::CurrentPauseReason() const {
+    if (pause_.Suspended()) return PauseReason::Suspended;
+    if (pause_.SessionLocked()) return PauseReason::Locked;
+    if (pause_.DisplayOff()) return PauseReason::DisplayOff;
+    if (settings_.paused) return PauseReason::User;
+    if (settings_.pauseOnBattery && pause_.OnBattery()) return PauseReason::Battery;
+    if (settings_.pauseOnFullscreen && pause_.ExclusiveFullscreen()) return PauseReason::Fullscreen;
+    if (!targets_.empty() && !AnyTargetVisible()) return PauseReason::Occluded;
+    if (!gpuReleased_ && !renderer_.HasDevice()) return PauseReason::NoDevice;
+    return PauseReason::None;
+}
+
+void App::EvaluatePause() {
+    if (!opt_.windowed) {
+        pause_.ComputeOcclusion(targets_, settings_.pauseOnMaximized, settings_.pauseOnFullscreen);
+    }
+    UpdateActiveState();
+}
+
+void App::ReleaseForLongPause() {
+    const PauseReason r = CurrentPauseReason();
+    const bool desktopVisible = r == PauseReason::User || r == PauseReason::Battery;
+    if (!desktopVisible && !gpuReleased_ && renderer_.HasDevice()) {
+        // Nobody can see the wallpaper: free the device and swap chains and hide
+        // our windows, so if the desktop shows up before we resume, Explorer's
+        // static wallpaper is visible underneath instead of a black window.
+        Log(L"Long pause: releasing GPU resources");
+        for (RenderTarget& t : targets_) if (t.wnd && !opt_.windowed) ShowWindow(t.wnd, SW_HIDE);
+        ReleaseGpuResources();
+        gpuReleased_ = true;
+    }
+    // Hand unused pages back to the OS.
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+
+void App::RestoreAfterRelease() {
+    gpuReleased_ = false;
+    if (!CreateGpuResources()) return;
+    for (RenderTarget& t : targets_) if (t.wnd) ShowWindow(t.wnd, SW_SHOWNOACTIVATE);
 }
 
 bool App::AnyTargetVisible() const {
@@ -237,14 +304,24 @@ bool App::AnyTargetVisible() const {
 }
 
 void App::UpdateActiveState() {
-    const bool want = renderer_.HasDevice() && !targets_.empty() && AnyTargetVisible();
+    PauseReason reason = CurrentPauseReason();
+    if (reason == PauseReason::None && gpuReleased_) {
+        RestoreAfterRelease();
+        reason = CurrentPauseReason();
+    }
+    const bool want = reason == PauseReason::None;
     if (want && !rendering_) {
+        Log(L"Resume rendering");
         rendering_ = true;
+        KillTimer(control_, kTimerRelease);
         lastFrameTime_ = NowSeconds();
+        RenderFrame();                 // show a fresh frame immediately
         ScheduleNextFrame(true);
     } else if (!want && rendering_) {
+        Log(L"Pause: %ls", PauseReasonText(reason));
         rendering_ = false;
         CancelWaitableTimer(timer_);
+        SetTimer(control_, kTimerRelease, static_cast<UINT>(settings_.releaseAfterSeconds) * 1000u, nullptr);
     }
 }
 
@@ -262,6 +339,7 @@ void App::ScheduleNextFrame(bool restart) {
 
 void App::RenderFrame() {
     if (renderer_.DeviceLost()) { RebuildAll(); return; }
+    if (gpuReleased_) return;
     const double now = NowSeconds();
     double dt = now - lastFrameTime_;
     if (dt > 0.25) dt = frameInterval_;   // don't jump after a pause
@@ -302,9 +380,15 @@ void App::WriteReport() const {
     fprintf(f, "adapter=%ls\n", renderer_.AdapterName());
     fprintf(f, "targets=%u\n", static_cast<unsigned>(targets_.size()));
     for (const RenderTarget& t : targets_) {
-        fprintf(f, "target rect=%ld,%ld,%ld,%ld swap=%ux%u occluded=%d\n", t.rect.left, t.rect.top, t.rect.right,
-                t.rect.bottom, t.width, t.height, t.occluded ? 1 : 0);
+        RECT wr{};
+        if (t.wnd) GetWindowRect(t.wnd, &wr);
+        DXGI_SWAP_CHAIN_DESC1 sd{};
+        if (t.swap) t.swap->GetDesc1(&sd);
+        fprintf(f, "target rect=%ld,%ld,%ld,%ld swap=%ux%u effect=%d occluded=%d visible=%d window=%ld,%ld,%ld,%ld\n",
+                t.rect.left, t.rect.top, t.rect.right, t.rect.bottom, t.width, t.height, static_cast<int>(sd.SwapEffect),
+                t.occluded ? 1 : 0, t.wnd && IsWindowVisible(t.wnd) ? 1 : 0, wr.left, wr.top, wr.right, wr.bottom);
     }
+    fprintf(f, "%s", host_.DescribeTree().c_str());
     fprintf(f, "source_error=%d %s\n", sourceError_ ? 1 : 0, lastError_.c_str());
     fprintf(f, "fps_cap=%d\nwall_seconds=%.2f\nframes_presented=%llu\n", settings_.fps, wall, framesPresented_);
     fprintf(f, "cpu_seconds=%.3f\ncpu_percent_of_one_core=%.2f\ncpu_percent_total=%.2f\n", cpu,

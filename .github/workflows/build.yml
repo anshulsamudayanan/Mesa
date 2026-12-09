@@ -47,22 +47,38 @@ jobs:
             $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+            # CaptureBlt is required to include layered windows (our 24H2 mode).
+            $op = [System.Drawing.CopyPixelOperation]::SourceCopy -bor [System.Drawing.CopyPixelOperation]::CaptureBlt
+            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size, $op)
             $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
             $g.Dispose(); $bmp.Dispose()
           }
           Save-Screen "$PWD\test-results\desktop-before.png"
-          $p = Start-Process build/Release/LiteWall.exe -PassThru -ArgumentList @(
-            '--exit-after', '20', '--report', "$PWD\test-results\desktop-report.txt")
-          Start-Sleep -Seconds 10
-          Save-Screen "$PWD\test-results\desktop-running.png"
-          $p.Refresh()
-          "Private memory: {0:N1} MB, working set: {1:N1} MB" -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB)
-          $p.WaitForExit(30000) | Out-Null
-          Start-Sleep -Seconds 2
+          # Default first (also the measurement run), then attach variants for diagnostics.
+          $variants = [ordered]@{
+            'default'          = @()
+            'flip'             = @('--swap', 'flip')
+            'nolayered-flip'   = @('--no-layered', '--swap', 'flip')
+            'nolayered-bitblt' = @('--no-layered', '--swap', 'bitblt')
+          }
+          foreach ($name in $variants.Keys) {
+            $secs = if ($name -eq 'default') { 20 } else { 7 }
+            $a = @('--exit-after', "$secs", '--report', "$PWD\test-results\report-$name.txt") + $variants[$name]
+            $p = Start-Process build/Release/LiteWall.exe -PassThru -ArgumentList $a
+            Start-Sleep -Seconds 4
+            Save-Screen "$PWD\test-results\desktop-$name.png"
+            if ($name -eq 'default') {
+              Start-Sleep -Seconds 6
+              $p.Refresh()
+              "Private memory: {0:N1} MB, working set: {1:N1} MB" -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB)
+            }
+            $p.WaitForExit(60000) | Out-Null
+            Start-Sleep -Seconds 2
+            "===== $name ====="
+            if (Test-Path "test-results/report-$name.txt") { Get-Content "test-results/report-$name.txt" }
+            else { Write-Warning "no report written for $name" }
+          }
           Save-Screen "$PWD\test-results\desktop-after-exit.png"
-          if (Test-Path test-results/desktop-report.txt) { Get-Content test-results/desktop-report.txt }
-          else { Write-Warning "no report written" }
 
       - name: Upload executable
         uses: actions/upload-artifact@v4

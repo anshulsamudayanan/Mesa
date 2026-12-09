@@ -49,6 +49,7 @@ set(SOURCES
     src/renderer.cpp
     src/shaders.cpp
     src/settings.cpp
+    src/pause_monitor.cpp
     src/selftest.cpp
     src/resource.rc
     ${SHADER_HEADER}

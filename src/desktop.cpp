@@ -2,6 +2,8 @@
 
 #include <shellscalingapi.h>
 
+#include <cstdio>
+
 namespace lw {
 
 namespace {
@@ -132,14 +134,15 @@ HWND DesktopHost::CreateWallpaperWindow(const RECT& r, HINSTANCE inst, const wch
         return wnd;
     }
 
-    DWORD ex = WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
-    if (mode_ == HostMode::Progman24H2) ex |= WS_EX_LAYERED;
+    DWORD ex = WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW;
+    const bool layered = mode_ == HostMode::Progman24H2 && layered_;
+    if (layered) ex |= WS_EX_LAYERED;
     // Create as a popup first, then re-parent: creating directly as a child of
     // another process' window is less reliable across shell versions.
     wnd = CreateWindowExW(ex, className, L"LiteWall", WS_POPUP, 0, 0, w, h, nullptr, nullptr,
                           inst, nullptr);
     if (!wnd) return nullptr;
-    if (mode_ == HostMode::Progman24H2) {
+    if (layered) {
         // Fully opaque layered window: needed for DWM to composite it inside Progman.
         SetLayeredWindowAttributes(wnd, 0, 255, LWA_ALPHA);
     }
@@ -172,6 +175,28 @@ void DesktopHost::Place(HWND wnd, const RECT& screenRect) const {
         // Keep the system WorkerW (static wallpaper) underneath us.
         SetWindowPos(workerW_, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+}
+
+std::string DesktopHost::DescribeTree() const {
+    std::string out;
+    if (!parent_) return out;
+    char line[256];
+    char cls[64];
+    GetClassNameA(parent_, cls, sizeof(cls));
+    snprintf(line, sizeof(line), "parent %s exstyle=0x%08lx\n", cls,
+             static_cast<unsigned long>(GetWindowLongPtrW(parent_, GWL_EXSTYLE)));
+    out += line;
+    int n = 0;
+    for (HWND c = GetWindow(parent_, GW_CHILD); c && n < 32; c = GetWindow(c, GW_HWNDNEXT), ++n) {
+        RECT r{};
+        GetWindowRect(c, &r);
+        GetClassNameA(c, cls, sizeof(cls));
+        snprintf(line, sizeof(line), "  child[%d] %-20s visible=%d exstyle=0x%08lx rect=%ld,%ld,%ld,%ld\n", n, cls,
+                 IsWindowVisible(c) ? 1 : 0, static_cast<unsigned long>(GetWindowLongPtrW(c, GWL_EXSTYLE)),
+                 r.left, r.top, r.right, r.bottom);
+        out += line;
+    }
+    return out;
 }
 
 void RememberOriginalWallpaper() {

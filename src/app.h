@@ -3,6 +3,7 @@
 
 #include "common.h"
 #include "desktop.h"
+#include "pause_monitor.h"
 #include "renderer.h"
 #include "settings.h"
 
@@ -19,7 +20,12 @@ struct Options {
     int fpsOverride = 0;            // --fps N
     int builtinOverride = -1;       // --builtin N
     std::wstring reportPath;        // --report <file>: write run statistics on exit
+    int swapOverride = 0;           // --swap flip|bitblt (debug): 1 flip, 2 bit-blt
+    bool noLayered = false;         // --no-layered (debug): plain child in 24H2 mode
 };
+
+enum class PauseReason { None, User, Battery, Locked, DisplayOff, Suspended, Fullscreen, Occluded, NoDevice };
+const wchar_t* PauseReasonText(PauseReason r);
 
 class App {
 public:
@@ -41,8 +47,12 @@ private:
     void WriteReport() const;
     void RenderFrame();
     void ScheduleNextFrame(bool restart);
+    void EvaluatePause();          // recompute occlusion + global state, then UpdateActiveState
     void UpdateActiveState();      // start/stop the frame timer based on pause state
     bool AnyTargetVisible() const;
+    PauseReason CurrentPauseReason() const;
+    void ReleaseForLongPause();    // free GPU / decoder memory after a long pause
+    void RestoreAfterRelease();
 
     HINSTANCE inst_ = nullptr;
     Options opt_;
@@ -51,6 +61,8 @@ private:
     DesktopHost host_;
     Renderer renderer_;
     std::vector<RenderTarget> targets_;
+    PauseMonitor pause_;
+    bool gpuReleased_ = false;     // device + swap chains freed, windows hidden
 
     HANDLE timer_ = nullptr;
     bool rendering_ = false;       // frame timer armed

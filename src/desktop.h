@@ -4,6 +4,7 @@
 
 #include "common.h"
 
+#include <string>
 #include <vector>
 
 namespace lw {
@@ -42,7 +43,13 @@ public:
     // Re-positions an existing wallpaper window and fixes its Z-order.
     void Place(HWND wnd, const RECT& screenRect) const;
     // Bit-blt swap chains are required for layered windows (24H2 mode).
-    bool RequiresBitBltSwapChain() const { return mode_ == HostMode::Progman24H2; }
+    bool RequiresBitBltSwapChain() const { return mode_ == HostMode::Progman24H2 && layered_; }
+
+    // Diagnostics: the parent's child windows in Z-order (top first), for the run report.
+    std::string DescribeTree() const;
+
+    // Debug switches (--no-layered) to compare attach variants on new shell builds.
+    void SetLayeredOverride(bool layered) { layered_ = layered; }
 
 private:
     HostMode mode_ = HostMode::None;
@@ -50,6 +57,7 @@ private:
     HWND parent_ = nullptr;
     HWND defView_ = nullptr;   // SHELLDLL_DefView (icons) when it lives in Progman
     HWND workerW_ = nullptr;   // system WorkerW (24H2: kept below our windows)
+    bool layered_ = true;      // 24H2 mode: make our children layered (required by DWM)
 };
 
 // Remembers the current static wallpaper and forces Windows to repaint it.

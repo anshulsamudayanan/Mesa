@@ -104,6 +104,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             opt.fpsOverride = _wtoi(argv[++i]);
         } else if (!wcscmp(a, L"--exit-after") && hasNext) {
             opt.exitAfterSeconds = _wtof(argv[++i]);
+        } else if (!wcscmp(a, L"--swap") && hasNext) {
+            ++i;
+            opt.swapOverride = !wcscmp(argv[i], L"flip") ? 1 : (!wcscmp(argv[i], L"bitblt") ? 2 : 0);
+        } else if (!wcscmp(a, L"--no-layered")) {
+            opt.noLayered = true;
         } else if (!wcscmp(a, L"--report") && hasNext) {
             opt.reportPath = argv[++i];
         } else if (!wcscmp(a, L"--selftest") && hasNext) {
