@@ -280,8 +280,8 @@ void App::RenderFrame() {
 
 void App::WriteReport() const {
     // Plain-text run statistics, used by CI and handy for measuring usage.
-    FILE* f = _wfopen(opt_.reportPath.c_str(), L"w");
-    if (!f) return;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, opt_.reportPath.c_str(), L"w") != 0 || !f) return;
     const double wall = NowSeconds() - startTime_;
     FILETIME c, e, k, u;
     double cpu = 0.0;
