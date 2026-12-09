@@ -52,6 +52,8 @@ set(SOURCES
     src/pause_monitor.cpp
     src/video.cpp
     src/tray.cpp
+    src/flyout.cpp
+    src/flyout_uia.cpp
     src/selftest.cpp
     src/resource.rc
     ${SHADER_HEADER}
@@ -69,7 +71,7 @@ target_compile_definitions(LiteWall PRIVATE
 # Only "core" system DLLs are linked. Media Foundation and d3dcompiler_47 are
 # loaded on demand at runtime (LoadLibrary) so they cost nothing when unused.
 target_link_libraries(LiteWall PRIVATE
-    d3d11 dxgi dxguid dwmapi shcore psapi wtsapi32 comdlg32 shell32 ole32 user32 gdi32 advapi32 mfuuid uuid)
+    d3d11 dxgi dxguid dwmapi shcore psapi wtsapi32 comdlg32 shell32 ole32 oleaut32 user32 gdi32 advapi32 mfuuid uuid)
 
 if(MSVC)
     # Static CRT -> no VC++ redistributable needed.

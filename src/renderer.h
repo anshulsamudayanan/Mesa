@@ -43,6 +43,12 @@ public:
 
     bool CreateTarget(RenderTarget& t, bool bitblt, float renderScale);
     void ReleaseTarget(RenderTarget& t);
+    // Applies a new render scale to an existing swap chain (ResizeBuffers).
+    bool ResizeTarget(RenderTarget& t, float renderScale);
+    // Renders one frame of a wallpaper shader at `time` into BGRA pixels
+    // (thumbnails). The active wallpaper shader is left untouched.
+    bool RenderShaderToPixels(const std::string& fullSource, UINT w, UINT h, float time, std::vector<uint8_t>& bgra,
+                              std::string* errors);
     // Offscreen target (no window) for --selftest; `texture` receives the color buffer.
     bool CreateOffscreenTarget(RenderTarget& t, UINT w, UINT h, ComPtr<ID3D11Texture2D>& texture);
     // Copies a render target texture to CPU memory as tightly packed BGRA rows.

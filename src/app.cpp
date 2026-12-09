@@ -6,6 +6,7 @@
 #include <psapi.h>
 #include <shellapi.h>
 #include <cstdio>
+#include <cstring>
 
 namespace lw {
 
@@ -16,6 +17,10 @@ constexpr wchar_t kWallpaperClass[] = L"LiteWallWallpaper";
 constexpr UINT_PTR kTimerExitAfter = 1;
 constexpr UINT_PTR kTimerRebuild = 2;
 constexpr UINT_PTR kTimerRelease = 3;
+constexpr UINT_PTR kTimerFlyoutMark = 4;    // --flyout-test timeline
+constexpr UINT_PTR kTimerFlyoutOpen = 5;
+constexpr UINT_PTR kTimerFlyoutClose = 6;
+constexpr UINT_PTR kTimerFlyoutAfter = 7;
 
 UINT g_taskbarCreatedMsg = 0;
 
@@ -23,6 +28,46 @@ bool EndsWithI(const std::wstring& s, const wchar_t* suffix) {
     size_t n = wcslen(suffix);
     return s.size() >= n && _wcsicmp(s.c_str() + s.size() - n, suffix) == 0;
 }
+
+bool IsShaderPath(const std::wstring& p) {
+    return EndsWithI(p, L".hlsl") || EndsWithI(p, L".glsl") || EndsWithI(p, L".frag");
+}
+
+std::wstring DisplayNameFor(SourceType type, int builtinIndex, const std::wstring& path) {
+    if (type == SourceType::Builtin) {
+        const int i = builtinIndex >= 0 && builtinIndex < kBuiltinShaderCount ? builtinIndex : 0;
+        return kBuiltinShaders[i].name;
+    }
+    size_t slash = path.find_last_of(L"\\/");
+    std::wstring name = slash == std::wstring::npos ? path : path.substr(slash + 1);
+    size_t dot = name.find_last_of(L'.');
+    if (dot != std::wstring::npos && dot > 0) name.resize(dot);
+    return name;
+}
+
+unsigned long long Fnv1a(const void* data, size_t n, unsigned long long h = 1469598103934665603ull) {
+    const unsigned char* p = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+// PROCESS_MEMORY_COUNTERS_EX2 (Windows 10 1809+), declared here because older
+// SDK / MinGW headers lack it. PrivateWorkingSetSize is Task Manager's "Memory".
+struct ProcessMemoryCountersEx2 {
+    DWORD cb;
+    DWORD PageFaultCount;
+    SIZE_T PeakWorkingSetSize;
+    SIZE_T WorkingSetSize;
+    SIZE_T QuotaPeakPagedPoolUsage;
+    SIZE_T QuotaPagedPoolUsage;
+    SIZE_T QuotaPeakNonPagedPoolUsage;
+    SIZE_T QuotaNonPagedPoolUsage;
+    SIZE_T PagefileUsage;
+    SIZE_T PeakPagefileUsage;
+    SIZE_T PrivateUsage;
+    SIZE_T PrivateWorkingSetSize;
+    ULONG64 SharedCommitUsage;
+};
 
 }  // namespace
 
@@ -48,6 +93,14 @@ int App::Run(HINSTANCE inst, const Options& opt) {
     if (opt_.builtinOverride >= 0) { settings_.source = SourceType::Builtin; settings_.builtinIndex = opt_.builtinOverride; }
     if (!opt_.shaderOverride.empty()) { settings_.source = SourceType::ShaderFile; settings_.path = opt_.shaderOverride; }
     if (!opt_.videoOverride.empty()) { settings_.source = SourceType::Video; settings_.path = opt_.videoOverride; }
+    settings_.PushRecent();
+    // Free slots in the wallpaper grid show the built-in shaders.
+    for (int i = 0; i < kBuiltinShaderCount && settings_.recent.size() < Settings::kMaxRecent; ++i) {
+        const std::wstring e = Settings::EncodeSource(SourceType::Builtin, i, L"");
+        bool present = false;
+        for (const std::wstring& r : settings_.recent) present = present || r == e;
+        if (!present) settings_.recent.push_back(e);
+    }
     UpdateFrameInterval();
 
     if (!RegisterClasses()) return 1;
@@ -77,6 +130,10 @@ int App::Run(HINSTANCE inst, const Options& opt) {
         SetTimer(control_, kTimerExitAfter, static_cast<UINT>(opt_.exitAfterSeconds * 1000.0), nullptr);
     }
     EvaluatePause();
+    if (opt_.flyoutTest) {
+        SetTimer(control_, kTimerFlyoutMark, 2000, nullptr);
+        SetTimer(control_, kTimerFlyoutOpen, 5000, nullptr);
+    }
 
     // Main loop: sleep in the kernel until either a window message arrives or
     // the frame timer fires. When nothing animates the timer isn't waited on,
@@ -98,6 +155,7 @@ int App::Run(HINSTANCE inst, const Options& opt) {
     }
 
     CancelWaitableTimer(timer_);
+    if (flyout_.Window()) DestroyWindow(flyout_.Window());
     pause_.Stop();
     tray_.Destroy();
     if (!opt_.reportPath.empty()) WriteReport();
@@ -164,22 +222,18 @@ LRESULT App::HandleControlMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_APP_TRAY:
             switch (LOWORD(lp)) {
-                case WM_CONTEXTMENU:
                 case NIN_SELECT:
-                case NIN_KEYSELECT: {
-                    TrayMenuState st;
-                    for (int i = 0; i < kBuiltinShaderCount; ++i) st.builtinNames.push_back(kBuiltinShaders[i].name);
-                    st.activeBuiltin = settings_.source == SourceType::Builtin ? settings_.builtinIndex : -1;
-                    st.videoActive = settings_.source == SourceType::Video;
-                    st.shaderFileActive = settings_.source == SourceType::ShaderFile;
-                    st.currentFile = settings_.path;
-                    st.fps = settings_.fps;
-                    st.paused = settings_.paused;
-                    st.pauseOnBattery = settings_.pauseOnBattery;
-                    st.pauseOnMaximized = settings_.pauseOnMaximized;
-                    st.autostart = IsAutostartEnabled();
-                    st.videoFit = static_cast<int>(settings_.videoFit);
-                    OnTrayCommand(tray_.ShowMenu(st));
+                case NIN_KEYSELECT:
+                    ToggleFlyout();
+                    break;
+                case WM_CONTEXTMENU: {
+                    if (flyout_.IsOpen()) flyout_.Close();
+                    const UINT cmd = tray_.ShowMiniMenu();
+                    if (cmd == kCmdOpenFlyout) {
+                        if (!flyout_.IsOpen()) flyout_.Open(inst_, tray_.IconRect(), opt_.flyoutTest);
+                    } else {
+                        OnTrayCommand(cmd);
+                    }
                     break;
                 }
                 default: break;
@@ -189,6 +243,33 @@ LRESULT App::HandleControlMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == kTimerExitAfter) { KillTimer(wnd, wp); PostQuitMessage(0); }
             else if (wp == kTimerRebuild) { KillTimer(wnd, wp); RebuildAll(); }
             else if (wp == kTimerRelease) { KillTimer(wnd, wp); if (!rendering_) ReleaseForLongPause(); }
+            else if (wp >= kTimerFlyoutMark && wp <= kTimerFlyoutAfter) {
+                // --flyout-test: CPU % (of all cores) and memory over three windows:
+                // 2-5 s before opening, 5-11 s open, 11-17 s after closing.
+                KillTimer(wnd, wp);
+                SYSTEM_INFO si;
+                GetSystemInfo(&si);
+                const double now = NowSeconds(), cpu = ProcessCpuSeconds();
+                const double pct = now > testMark_ ? (cpu - testMarkCpu_) / (now - testMark_) * 100.0 /
+                                                         static_cast<double>(si.dwNumberOfProcessors) : 0.0;
+                if (wp == kTimerFlyoutOpen) {
+                    testCpuBefore_ = pct;
+                    testMemBefore_ = PrivateWorkingSetMB();
+                    flyout_.Open(inst_, tray_.IconRect(), true);
+                    SetTimer(wnd, kTimerFlyoutClose, 6000, nullptr);
+                } else if (wp == kTimerFlyoutClose) {
+                    testCpuOpen_ = pct;
+                    testMemOpen_ = PrivateWorkingSetMB();
+                    testLatencyMs_ = flyout_.OpenLatencyMs();
+                    flyout_.Close();
+                    SetTimer(wnd, kTimerFlyoutAfter, 6000, nullptr);
+                } else if (wp == kTimerFlyoutAfter) {
+                    testCpuAfter_ = pct;
+                    testMemAfter_ = PrivateWorkingSetMB();
+                }
+                testMark_ = NowSeconds();
+                testMarkCpu_ = ProcessCpuSeconds();
+            }
             return 0;
         case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
@@ -272,7 +353,8 @@ void App::ReleaseGpuResources() {
 void App::UpdateFrameInterval() {
     double fps = settings_.fps;
     // No point waking up more often than the video produces frames.
-    if (video_.IsOpen() && video_.FrameRate() > 1.0 && video_.FrameRate() < fps) fps = video_.FrameRate();
+    const double videoFps = video_.IsOpen() ? video_.FrameRate() * settings_.speed : 0.0;
+    if (videoFps > 1.0 && videoFps < fps) fps = videoFps;
     frameInterval_ = 1.0 / fps;
 }
 
@@ -420,6 +502,7 @@ bool App::SwitchSource(SourceType type, int builtinIndex, const std::wstring& pa
     settings_.source = type;
     settings_.builtinIndex = builtinIndex;
     settings_.path = path;
+    settings_.PushRecent();
     if (gpuReleased_ || !renderer_.HasDevice()) {
         settings_.Save();   // loaded when rendering resumes
         UpdateTooltip();
@@ -443,23 +526,22 @@ bool App::SwitchSource(SourceType type, int builtinIndex, const std::wstring& pa
     return true;
 }
 
-void App::OnTrayCommand(UINT cmd) {
+void App::OnTrayCommand(UINT cmd, HWND owner) {
+    if (!owner) owner = control_;
     if (cmd == 0) return;
     if (cmd >= kCmdBuiltinBase && cmd < kCmdBuiltinBase + static_cast<UINT>(kBuiltinShaderCount)) {
         SwitchSource(SourceType::Builtin, static_cast<int>(cmd - kCmdBuiltinBase), L"");
         return;
     }
     if (cmd > kCmdFpsBase && cmd <= kCmdFpsBase + 240) {
-        settings_.fps = static_cast<int>(cmd - kCmdFpsBase);
-        UpdateFrameInterval();
-        settings_.Save();
+        SetFps(static_cast<int>(cmd - kCmdFpsBase));
         return;
     }
     switch (cmd) {
         case kCmdOpenVideo:
         case kCmdOpenShader: {
             const bool video = cmd == kCmdOpenVideo;
-            std::wstring file = BrowseForFile(control_, video);
+            std::wstring file = BrowseForFile(owner, video ? FileKind::Video : FileKind::Shader);
             if (!file.empty()) {
                 SwitchSource(video ? SourceType::Video : SourceType::ShaderFile, settings_.builtinIndex, file);
             }
@@ -484,7 +566,7 @@ void App::OnTrayCommand(UINT cmd) {
             EvaluatePause();
             break;
         case kCmdAutostart:
-            if (!SetAutostart(!IsAutostartEnabled())) {
+            if (!lw::SetAutostart(!IsAutostartEnabled())) {
                 tray_.ShowError(L"LiteWall", L"Could not change the Windows startup setting.");
             }
             break;
@@ -498,6 +580,15 @@ void App::OnTrayCommand(UINT cmd) {
             break;
         case kCmdOpenSettingsFolder:
             ShellExecuteW(nullptr, L"open", AppDataDirectory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        case kCmdEditSettings: {
+            settings_.Save();
+            const std::wstring args = L"\"" + Settings::FilePath() + L"\"";
+            ShellExecuteW(nullptr, L"open", L"notepad.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+            break;
+        }
+        case kCmdOpenFlyout:
+            if (!flyout_.IsOpen()) flyout_.Open(inst_, tray_.IconRect(), opt_.flyoutTest);
             break;
         case kCmdExit:
             PostQuitMessage(0);
@@ -526,13 +617,13 @@ void App::RenderFrame() {
     double dt = now - lastFrameTime_;
     if (dt > 0.25) dt = frameInterval_;   // don't jump after a pause
     lastFrameTime_ = now;
-    if (rendering_) { animTime_ += dt; frameCount_ += 1.0; }
+    if (rendering_) { animTime_ += dt * settings_.speed; frameCount_ += 1.0; }
 
     const bool isVideo = settings_.source == SourceType::Video;
     VideoFrameView frame;
     if (isVideo && !sourceError_ && video_.IsOpen()) {
         lastError_.clear();
-        VideoSource::Status st = rendering_ ? video_.Advance(dt) : VideoSource::Status::NoChange;
+        VideoSource::Status st = rendering_ ? video_.Advance(dt * settings_.speed) : VideoSource::Status::NoChange;
         if (st == VideoSource::Status::Error && video_.UsesHardwareDecoder()) {
             // Some hardware decoders / drivers fail on particular files after
             // opening fine. Fall back to software decoding at the same spot.
@@ -561,6 +652,7 @@ void App::RenderFrame() {
     }
     forceRedraw_ = false;
 
+    bool presented = false;
     for (RenderTarget& t : targets_) {
         if (t.occluded || !t.swap) continue;
         bool drawn = false;
@@ -570,8 +662,9 @@ void App::RenderFrame() {
                                                    static_cast<float>(frameCount_));
         }
         if (!drawn) renderer_.DrawBlack(t);
-        if (renderer_.Present(t)) ++framesPresented_;
+        if (renderer_.Present(t)) { ++framesPresented_; presented = true; }
     }
+    if (presented && rendering_) ++framesRendered_;
 }
 
 void App::WriteReport() const {
@@ -615,7 +708,290 @@ void App::WriteReport() const {
     fprintf(f, "working_set_mb=%.1f\npeak_working_set_mb=%.1f\nprivate_mb=%.1f\n",
             static_cast<double>(pmc.WorkingSetSize) / 1048576.0, static_cast<double>(pmc.PeakWorkingSetSize) / 1048576.0,
             static_cast<double>(pmc.PrivateUsage) / 1048576.0);
+    fprintf(f, "private_working_set_mb=%.1f\n", PrivateWorkingSetMB());
+    if (opt_.flyoutTest) {
+        fprintf(f, "flyout_open_latency_ms=%.1f\n", testLatencyMs_);
+        fprintf(f, "flyout_mem_before_mb=%.1f\nflyout_mem_open_mb=%.1f\nflyout_mem_after_mb=%.1f\n", testMemBefore_,
+                testMemOpen_, testMemAfter_);
+        fprintf(f, "flyout_cpu_before_pct=%.2f\nflyout_cpu_open_pct=%.2f\nflyout_cpu_after_pct=%.2f\n", testCpuBefore_,
+                testCpuOpen_, testCpuAfter_);
+    }
     fclose(f);
+}
+
+// =============================================================================
+// Flyout
+// =============================================================================
+
+void App::ToggleFlyout() {
+    if (flyout_.IsOpen()) { flyout_.Close(); return; }
+    // The click on the tray icon that closed the flyout (focus loss) must not
+    // reopen it straight away.
+    if (flyout_.RecentlyClosed()) return;
+    flyout_.Open(inst_, tray_.IconRect(), opt_.flyoutTest);
+}
+
+TrayMenuState App::MenuState() const {
+    TrayMenuState st;
+    for (int i = 0; i < kBuiltinShaderCount; ++i) st.builtinNames.push_back(kBuiltinShaders[i].name);
+    st.activeBuiltin = settings_.source == SourceType::Builtin ? settings_.builtinIndex : -1;
+    st.videoActive = settings_.source == SourceType::Video;
+    st.shaderFileActive = settings_.source == SourceType::ShaderFile;
+    st.currentFile = settings_.path;
+    st.fps = settings_.fps;
+    st.paused = settings_.paused;
+    st.pauseOnBattery = settings_.pauseOnBattery;
+    st.pauseOnMaximized = settings_.pauseOnMaximized;
+    st.autostart = IsAutostartEnabled();
+    st.videoFit = static_cast<int>(settings_.videoFit);
+    return st;
+}
+
+FlyoutModel App::GetFlyoutModel() {
+    FlyoutModel m;
+    m.wallpaperName = DisplayNameFor(settings_.source, settings_.builtinIndex, settings_.path);
+    m.paused = settings_.paused;
+    const PauseReason r = CurrentPauseReason();
+    m.autoPaused = sourceError_ || (r != PauseReason::None && r != PauseReason::User);
+    const std::wstring current = Settings::EncodeSource(settings_.source, settings_.builtinIndex, settings_.path);
+    for (const std::wstring& e : settings_.recent) {
+        SourceType t;
+        int b;
+        std::wstring p;
+        if (!Settings::DecodeSource(e, t, b, p)) continue;
+        FlyoutModel::Tile tile;
+        tile.name = DisplayNameFor(t, b, p);
+        tile.selected = _wcsicmp(e.c_str(), current.c_str()) == 0;
+        m.tiles.push_back(tile);
+    }
+    m.fps = settings_.fps;
+    m.renderScalePercent = static_cast<int>(settings_.renderScale * 100.0f + 0.5f);
+    m.speed = settings_.speed;
+    m.pauseOnBattery = settings_.pauseOnBattery;
+    m.pauseForFullscreen = settings_.pauseOnFullscreen;
+    m.autostart = IsAutostartEnabled();
+    return m;
+}
+
+double App::ProcessCpuSeconds() {
+    FILETIME c, e, k, u;
+    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return 0.0;
+    auto toSec = [](const FILETIME& ft) {
+        return static_cast<double>((static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) / 1e7;
+    };
+    return toSec(k) + toSec(u);
+}
+
+double App::PrivateWorkingSetMB() {
+    ProcessMemoryCountersEx2 pmc{};
+    pmc.cb = sizeof(pmc);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc)) &&
+        pmc.PrivateWorkingSetSize) {
+        return static_cast<double>(pmc.PrivateWorkingSetSize) / 1048576.0;
+    }
+    PROCESS_MEMORY_COUNTERS_EX old{};
+    old.cb = sizeof(old);
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&old), sizeof(old));
+    return static_cast<double>(old.PrivateUsage) / 1048576.0;
+}
+
+FlyoutStats App::GetFlyoutStats() {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const double cores = static_cast<double>(si.dwNumberOfProcessors);
+    const double now = NowSeconds(), cpu = ProcessCpuSeconds();
+    const double dt = now - statsTime_;
+    FlyoutStats s;
+    if (statsTime_ > 0.0 && dt > 0.2 && dt < 5.0) {
+        s.fps = static_cast<double>(framesRendered_ - statsFrames_) / dt;
+        s.cpuPercent = (cpu - statsCpu_) / dt * 100.0 / cores;
+    } else {
+        // First sample after opening: no interval yet.
+        s.fps = 1.0 / frameInterval_;
+        s.cpuPercent = now > startTime_ ? cpu / (now - startTime_) * 100.0 / cores : 0.0;
+    }
+    if (!rendering_) s.fps = 0.0;
+    statsTime_ = now;
+    statsCpu_ = cpu;
+    statsFrames_ = framesRendered_;
+    s.memoryMB = PrivateWorkingSetMB();
+    return s;
+}
+
+void App::TogglePause() {
+    settings_.paused = !settings_.paused;
+    settings_.Save();
+    EvaluatePause();
+}
+
+void App::SelectRecent(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= settings_.recent.size()) return;
+    SourceType t;
+    int b;
+    std::wstring p;
+    if (!Settings::DecodeSource(settings_.recent[static_cast<size_t>(index)], t, b, p)) return;
+    // Keep the grid order stable while the user clicks through it; only new
+    // wallpapers (file picker, library) move to the front.
+    const std::vector<std::wstring> order = settings_.recent;
+    if (t == SourceType::Builtin) p.clear();
+    if (t == settings_.source && b == settings_.builtinIndex && p == settings_.path) return;
+    SwitchSource(t, t == SourceType::Builtin ? b : settings_.builtinIndex, p);
+    settings_.recent = order;
+    settings_.Save();
+}
+
+void App::AddWallpaper(HWND owner) {
+    const std::wstring file = BrowseForFile(owner, FileKind::Any);
+    if (file.empty()) return;
+    SwitchSource(IsShaderPath(file) ? SourceType::ShaderFile : SourceType::Video, settings_.builtinIndex, file);
+}
+
+void App::ShowLibraryMenu(HWND owner, POINT pt) {
+    OnTrayCommand(lw::ShowLibraryMenu(owner, pt, MenuState()), owner);
+}
+
+void App::ShowSettingsMenu(HWND owner, POINT pt) {
+    OnTrayCommand(lw::ShowSettingsMenu(owner, pt, MenuState()), owner);
+}
+
+void App::SetFps(int fps) {
+    settings_.fps = fps;
+    UpdateFrameInterval();
+    settings_.Save();
+}
+
+void App::SetRenderScale(int percent) {
+    settings_.renderScale = static_cast<float>(percent) / 100.0f;
+    settings_.Save();
+    for (RenderTarget& t : targets_) {
+        if (t.swap) renderer_.ResizeTarget(t, settings_.renderScale);
+    }
+    forceRedraw_ = true;
+    if (!rendering_ && !gpuReleased_) RenderFrame();
+}
+
+void App::SetSpeed(double speed) {
+    settings_.speed = speed;
+    UpdateFrameInterval();
+    settings_.Save();
+}
+
+void App::SetPauseOnBattery(bool on) {
+    settings_.pauseOnBattery = on;
+    settings_.Save();
+    EvaluatePause();
+}
+
+void App::SetPauseForFullscreen(bool on) {
+    // One switch for both: exclusive fullscreen apps and maximized windows.
+    settings_.pauseOnFullscreen = on;
+    settings_.pauseOnMaximized = on;
+    settings_.Save();
+    EvaluatePause();
+}
+
+void App::SetAutostart(bool on) {
+    if (!lw::SetAutostart(on)) tray_.ShowError(L"LiteWall", L"Could not change the Windows startup setting.");
+}
+
+void App::ExitApp() { PostQuitMessage(0); }
+
+void App::OnFlyoutClosed() {
+    // Direct2D/DirectWrite objects and the thumbnails are gone; hand the freed
+    // pages back so memory returns to where it was before opening.
+    HeapCompact(GetProcessHeap(), 0);
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+
+bool App::GetThumbnail(int index, UINT w, UINT h, std::vector<uint8_t>& bgra) {
+    if (index < 0 || static_cast<size_t>(index) >= settings_.recent.size() || w == 0 || h == 0) return false;
+    const std::wstring& entry = settings_.recent[static_cast<size_t>(index)];
+    SourceType t;
+    int b;
+    std::wstring p;
+    if (!Settings::DecodeSource(entry, t, b, p)) return false;
+
+    // Disk cache: %APPDATA%\LiteWall\thumbs\<hash>.bgra, keyed by the entry, the
+    // size, and the file's size + timestamp (so edited files re-render).
+    unsigned long long key = Fnv1a(entry.data(), entry.size() * sizeof(wchar_t));
+    const UINT dims[3] = {w, h, 1};   // last value: cache format version
+    key = Fnv1a(dims, sizeof(dims), key);
+    if (t != SourceType::Builtin) {
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fa)) return false;
+        key = Fnv1a(&fa.ftLastWriteTime, sizeof(fa.ftLastWriteTime), key);
+        key = Fnv1a(&fa.nFileSizeLow, sizeof(fa.nFileSizeLow), key);
+    } else {
+        const char* src = kBuiltinShaders[b >= 0 && b < kBuiltinShaderCount ? b : 0].source;
+        key = Fnv1a(src, strlen(src), key);
+    }
+    const std::wstring dir = AppDataDirectory() + L"\\thumbs";
+    wchar_t name[40];
+    swprintf(name, 40, L"\\%016llx.bgra", key);
+    const std::wstring file = dir + name;
+    const size_t bytes = static_cast<size_t>(w) * h * 4;
+
+    HANDLE fh = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (fh != INVALID_HANDLE_VALUE) {
+        bgra.resize(bytes);
+        DWORD read = 0;
+        const bool ok = ReadFile(fh, bgra.data(), static_cast<DWORD>(bytes), &read, nullptr) && read == bytes;
+        CloseHandle(fh);
+        if (ok) return true;
+    }
+    if (!RenderThumbnail(t, b, p, w, h, bgra) || bgra.size() != bytes) return false;
+    for (size_t i = 3; i < bytes; i += 4) bgra[i] = 255;   // opaque (premultiplied == straight)
+    CreateDirectoryW(dir.c_str(), nullptr);
+    fh = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (fh != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(fh, bgra.data(), static_cast<DWORD>(bytes), &written, nullptr);
+        CloseHandle(fh);
+    }
+    return true;
+}
+
+bool App::RenderThumbnail(SourceType type, int builtinIndex, const std::wstring& path, UINT w, UINT h,
+                          std::vector<uint8_t>& bgra) {
+    // Use the wallpaper's device; if it was released for a long pause, a
+    // temporary one that is freed again right after.
+    Renderer temp;
+    Renderer* r = &renderer_;
+    if (!renderer_.HasDevice()) {
+        if (!temp.CreateDevice()) return false;
+        r = &temp;
+    }
+    if (type == SourceType::Video) {
+        VideoSource v;
+        std::string err;
+        if (!v.Open(path, r->Device(), &err)) return false;
+        // Skip a possible fade-in: grab a frame about a second in.
+        if (v.DurationSeconds() > 2.0) v.Seek(1.0);
+        bool got = false;
+        for (int i = 0; i < 60 && !got; ++i) {
+            const VideoSource::Status st = v.Advance(1.0 / 30.0);
+            if (st == VideoSource::Status::Error) break;
+            got = st != VideoSource::Status::NoChange;
+        }
+        VideoFrameView view;
+        RenderTarget t;
+        ComPtr<ID3D11Texture2D> tex;
+        UINT rw = 0, rh = 0;
+        const bool ok = got && v.CurrentFrame(view) && r->CreateOffscreenTarget(t, w, h, tex) &&
+                        r->DrawVideo(t, view, VideoFit::Cover) && r->Readback(tex.Get(), bgra, rw, rh);
+        r->ReleaseTarget(t);
+        v.Close();
+        return ok;
+    }
+    std::string body;
+    ShaderLanguage lang = ShaderLanguage::Hlsl;
+    if (type == SourceType::ShaderFile) {
+        if (!ReadTextFile(path, body)) return false;
+        if (EndsWithI(path, L".glsl") || EndsWithI(path, L".frag")) lang = ShaderLanguage::Glsl;
+    } else {
+        body = kBuiltinShaders[builtinIndex >= 0 && builtinIndex < kBuiltinShaderCount ? builtinIndex : 0].source;
+    }
+    return r->RenderShaderToPixels(BuildWallpaperShader(body, lang), w, h, 12.0f, bgra, nullptr);
 }
 
 }  // namespace lw

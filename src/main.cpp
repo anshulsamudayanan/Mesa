@@ -8,6 +8,8 @@
 //   --fps N             override the FPS cap
 //   --exit-after S      quit after S seconds (for testing / measurements)
 //   --report <file>     write run statistics (CPU, memory, frames) on exit
+//   --flyout-test       open the tray flyout at 5 s and close it at 11 s; with
+//                       --report, adds the flyout's latency, CPU and memory
 //   --selftest <dir> [--video <file>]  headless render test, writes BMPs + report
 //   --watchdog PID      internal: helper that restores the wallpaper if PID dies
 #include "app.h"
@@ -109,6 +111,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             opt.swapOverride = !wcscmp(argv[i], L"flip") ? 1 : (!wcscmp(argv[i], L"bitblt") ? 2 : 0);
         } else if (!wcscmp(a, L"--no-layered")) {
             opt.noLayered = true;
+        } else if (!wcscmp(a, L"--flyout-test")) {
+            opt.flyoutTest = true;
         } else if (!wcscmp(a, L"--report") && hasNext) {
             opt.reportPath = argv[++i];
         } else if (!wcscmp(a, L"--selftest") && hasNext) {

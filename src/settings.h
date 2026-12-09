@@ -5,6 +5,7 @@
 #include "renderer.h"
 
 #include <string>
+#include <vector>
 
 namespace lw {
 
@@ -24,6 +25,15 @@ struct Settings {
     VideoFit videoFit = VideoFit::Cover;
     bool ecoQos = true;           // Windows 11 efficiency mode (EcoQoS)
     bool watchdog = true;         // helper process restores the wallpaper if we're killed
+    double speed = 1.0;           // animation / playback speed, 0.25..2.00 in 0.25 steps
+    // Most recently used wallpapers, newest first (max kMaxRecent). Entries are
+    // "builtin:N", "shader:<path>" or "video:<path>".
+    std::vector<std::wstring> recent;
+    static constexpr size_t kMaxRecent = 5;
+
+    void PushRecent();            // move the current source to the front of `recent`
+    static std::wstring EncodeSource(SourceType type, int builtinIndex, const std::wstring& path);
+    static bool DecodeSource(const std::wstring& entry, SourceType& type, int& builtinIndex, std::wstring& path);
 
     void Load();
     void Save() const;

@@ -24,7 +24,9 @@ enum TrayCommand : UINT {
     kCmdFitContain = 1311,
     kCmdFitStretch = 1312,
     kCmdOpenSettingsFolder = 1320,
+    kCmdEditSettings = 1321,
     kCmdExit = 1400,
+    kCmdOpenFlyout = 1401,
 };
 
 struct TrayMenuState {
@@ -48,8 +50,11 @@ public:
     bool Recreate();             // after Explorer restarts (TaskbarCreated)
     void SetTooltip(const std::wstring& text);
     void ShowError(const std::wstring& title, const std::wstring& text);
-    // Shows the menu at the cursor; returns the chosen command or 0.
-    UINT ShowMenu(const TrayMenuState& state);
+    // Right-click menu at the cursor ("Open", "Exit"); returns the command or 0.
+    UINT ShowMiniMenu();
+    // Screen rect of the icon (or of the taskbar notification area if hidden in
+    // the overflow); used to put the flyout on the right monitor.
+    RECT IconRect() const;
 
 private:
     HWND owner_ = nullptr;
@@ -59,7 +64,13 @@ private:
     std::wstring tooltip_;
 };
 
+// Menus opened from the flyout ("Library" link and the Settings button), shown
+// at `pt` (screen pixels) and owned by `owner`. Return the command or 0.
+UINT ShowLibraryMenu(HWND owner, POINT pt, const TrayMenuState& state);
+UINT ShowSettingsMenu(HWND owner, POINT pt, const TrayMenuState& state);
+
+enum class FileKind { Any, Video, Shader };
 // Open-file dialog; returns an empty string if cancelled.
-std::wstring BrowseForFile(HWND owner, bool video);
+std::wstring BrowseForFile(HWND owner, FileKind kind);
 
 }  // namespace lw

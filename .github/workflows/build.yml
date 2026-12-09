@@ -149,6 +149,20 @@ jobs:
           # 4) Diagnostic only: bit-blt presentation (known not to composite on 24H2).
           $null = Run-LiteWall 'bitblt' 6 @('--swap', 'bitblt') { param($p) Start-Sleep -Seconds 4; Save-Screen "$PWD\test-results\desktop-bitblt.png" }
 
+          # 5) Tray flyout: opened at 5 s, closed at 11 s (--flyout-test). Checks
+          #    time to first frame, memory while open and after closing.
+          $r = Run-LiteWall 'flyout' 19 @('--flyout-test') { param($p) Start-Sleep -Seconds 8; Save-Screen "$PWD\test-results\flyout-dark.png" }
+          $lat = [double]$r.flyout_open_latency_ms
+          if ($lat -le 0 -or $lat -ge 100) { $failures += "flyout first frame took $lat ms" }
+          if ([double]$r.flyout_mem_open_mb -ge 40) { $failures += "flyout open: $($r.flyout_mem_open_mb) MB" }
+          if ([double]$r.flyout_mem_after_mb - [double]$r.flyout_mem_before_mb -gt 3) { $failures += "memory not released after closing the flyout" }
+          # Light theme screenshot (follows the system setting).
+          $pers = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          if (-not (Test-Path $pers)) { New-Item -Path $pers -Force | Out-Null }
+          Set-ItemProperty -Path $pers -Name AppsUseLightTheme -Value 1 -Type DWord
+          $null = Run-LiteWall 'flyout-light' 12 @('--flyout-test') { param($p) Start-Sleep -Seconds 8; Save-Screen "$PWD\test-results\flyout-light.png" }
+          Set-ItemProperty -Path $pers -Name AppsUseLightTheme -Value 0 -Type DWord
+
           Save-Screen "$PWD\test-results\desktop-after-exit.png"
           if ($failures.Count) { $failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }; exit 1 }
           "Desktop tests passed"

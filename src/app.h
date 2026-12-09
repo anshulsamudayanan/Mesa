@@ -3,6 +3,7 @@
 
 #include "common.h"
 #include "desktop.h"
+#include "flyout.h"
 #include "pause_monitor.h"
 #include "renderer.h"
 #include "settings.h"
@@ -24,16 +25,42 @@ struct Options {
     std::wstring reportPath;        // --report <file>: write run statistics on exit
     int swapOverride = 0;           // --swap flip|bitblt (debug): 1 flip, 2 bit-blt
     bool noLayered = false;         // --no-layered (debug): plain child in 24H2 mode
+    bool flyoutTest = false;        // --flyout-test: open the flyout at 5 s, close at 11 s, report memory
 };
 
 enum class PauseReason { None, User, Battery, Locked, DisplayOff, Suspended, Fullscreen, Occluded, NoDevice };
 const wchar_t* PauseReasonText(PauseReason r);
 
-class App {
+class App final : public FlyoutDelegate {
 public:
     int Run(HINSTANCE inst, const Options& opt);
 
+    // FlyoutDelegate
+    FlyoutModel GetFlyoutModel() override;
+    FlyoutStats GetFlyoutStats() override;
+    void TogglePause() override;
+    void SelectRecent(int index) override;
+    void AddWallpaper(HWND owner) override;
+    void ShowLibraryMenu(HWND owner, POINT screenPt) override;
+    void ShowSettingsMenu(HWND owner, POINT screenPt) override;
+    void SetFps(int fps) override;
+    void SetRenderScale(int percent) override;
+    void SetSpeed(double speed) override;
+    void SetPauseOnBattery(bool on) override;
+    void SetPauseForFullscreen(bool on) override;
+    void SetAutostart(bool on) override;
+    void ExitApp() override;
+    bool GetThumbnail(int index, UINT w, UINT h, std::vector<uint8_t>& bgra) override;
+    void OnFlyoutClosed() override;
+
 private:
+    void ToggleFlyout();
+    TrayMenuState MenuState() const;
+    bool RenderThumbnail(SourceType type, int builtinIndex, const std::wstring& path, UINT w, UINT h,
+                         std::vector<uint8_t>& bgra);
+    static double PrivateWorkingSetMB();
+    static double ProcessCpuSeconds();
+
     static LRESULT CALLBACK ControlWndProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK WallpaperWndProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT HandleControlMessage(HWND, UINT, WPARAM, LPARAM);
@@ -51,7 +78,7 @@ private:
     void UpdateFrameInterval();
     void UpdateTooltip();
     void ReportSourceError();
-    void OnTrayCommand(UINT cmd);
+    void OnTrayCommand(UINT cmd, HWND owner = nullptr);
     bool SwitchSource(SourceType type, int builtinIndex, const std::wstring& path);
     std::wstring SourceDisplayName() const;
     void ScheduleNextFrame(bool restart);
@@ -89,6 +116,16 @@ private:
     unsigned long long framesPresented_ = 0;
     bool sourceError_ = false;     // last LoadSource failed; draw black instead
     std::string lastError_;
+
+    Flyout flyout_{this};
+    unsigned long long framesRendered_ = 0;   // RenderFrame calls that drew something
+    double statsTime_ = 0.0, statsCpu_ = 0.0;
+    unsigned long long statsFrames_ = 0;
+    // --flyout-test measurements
+    double testMemBefore_ = 0.0, testMemOpen_ = 0.0, testMemAfter_ = 0.0;
+    double testCpuBefore_ = 0.0, testCpuOpen_ = 0.0, testCpuAfter_ = 0.0;
+    double testLatencyMs_ = -1.0;
+    double testMark_ = 0.0, testMarkCpu_ = 0.0;
 };
 
 }  // namespace lw

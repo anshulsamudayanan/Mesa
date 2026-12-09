@@ -55,6 +55,44 @@ void Settings::Load() {
              : fit == L"stretch" ? VideoFit::Stretch : VideoFit::Cover;
     ecoQos = ReadInt(f, L"eco_qos", 1) != 0;
     watchdog = ReadInt(f, L"watchdog", 1) != 0;
+    speed = static_cast<double>(Clamp(ReadInt(f, L"speed_percent", 100), 25, 200) / 25 * 25) / 100.0;
+    recent.clear();
+    for (size_t i = 0; i < kMaxRecent; ++i) {
+        const std::wstring key = L"recent" + std::to_wstring(i);
+        std::wstring e = ReadString(f, key.c_str(), L"");
+        SourceType t;
+        int b;
+        std::wstring p;
+        if (DecodeSource(e, t, b, p)) recent.push_back(e);
+    }
+    PushRecent();
+}
+
+std::wstring Settings::EncodeSource(SourceType type, int builtin, const std::wstring& p) {
+    if (type == SourceType::Builtin) return L"builtin:" + std::to_wstring(builtin);
+    return (type == SourceType::Video ? L"video:" : L"shader:") + p;
+}
+
+bool Settings::DecodeSource(const std::wstring& e, SourceType& type, int& builtin, std::wstring& p) {
+    builtin = 0;
+    p.clear();
+    if (e.compare(0, 8, L"builtin:") == 0 && e.size() > 8) {
+        type = SourceType::Builtin;
+        builtin = _wtoi(e.c_str() + 8);
+        return builtin >= 0;
+    }
+    if (e.compare(0, 7, L"shader:") == 0 && e.size() > 7) { type = SourceType::ShaderFile; p = e.substr(7); return true; }
+    if (e.compare(0, 6, L"video:") == 0 && e.size() > 6) { type = SourceType::Video; p = e.substr(6); return true; }
+    return false;
+}
+
+void Settings::PushRecent() {
+    const std::wstring cur = EncodeSource(source, builtinIndex, path);
+    for (size_t i = 0; i < recent.size(); ++i) {
+        if (_wcsicmp(recent[i].c_str(), cur.c_str()) == 0) { recent.erase(recent.begin() + static_cast<long>(i)); break; }
+    }
+    recent.insert(recent.begin(), cur);
+    if (recent.size() > kMaxRecent) recent.resize(kMaxRecent);
 }
 
 void Settings::Save() const {
@@ -85,6 +123,11 @@ void Settings::Save() const {
                                : videoFit == VideoFit::Stretch ? L"stretch" : L"cover");
     WriteInt(f, L"eco_qos", ecoQos ? 1 : 0);
     WriteInt(f, L"watchdog", watchdog ? 1 : 0);
+    WriteInt(f, L"speed_percent", static_cast<int>(speed * 100.0 + 0.5));
+    for (size_t i = 0; i < kMaxRecent; ++i) {
+        const std::wstring key = L"recent" + std::to_wstring(i);
+        WriteString(f, key.c_str(), i < recent.size() ? recent[i] : std::wstring());
+    }
 }
 
 bool IsAutostartEnabled() {

@@ -38,8 +38,11 @@ T Proc(HMODULE m, const char* name) {
     return reinterpret_cast<T>(reinterpret_cast<void*>(GetProcAddress(m, name)));
 }
 
+// Reference-counted: the wallpaper's decoder and a thumbnail grab may overlap.
+int g_mfRefs = 0;
+
 bool MfStart() {
-    if (g_mf.started) return true;
+    if (g_mf.started) { ++g_mfRefs; return true; }
     if (!g_mf.plat) {
         // The DLLs stay loaded once used: unloading mfplat while its work
         // queues wind down is unsafe, and the code pages are shared anyway.
@@ -59,11 +62,12 @@ bool MfStart() {
         return false;
     }
     g_mf.started = SUCCEEDED(g_mf.Startup(MF_VERSION, MFSTARTUP_LITE));   // no sockets needed
+    if (g_mf.started) g_mfRefs = 1;
     return g_mf.started;
 }
 
 void MfStop() {
-    if (g_mf.started) { g_mf.Shutdown(); g_mf.started = false; }
+    if (g_mf.started && --g_mfRefs <= 0) { g_mf.Shutdown(); g_mf.started = false; g_mfRefs = 0; }
 }
 
 template <class T>

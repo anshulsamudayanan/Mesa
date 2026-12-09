@@ -112,16 +112,62 @@ bool Renderer::EnsureVideoShaders() {
     return true;
 }
 
-bool Renderer::CreateTarget(RenderTarget& t, bool bitblt, float renderScale) {
-    if (!device_) return false;
+namespace {
+void ScaledSize(const RenderTarget& t, float renderScale, UINT& w, UINT& h) {
     const UINT fullW = static_cast<UINT>(t.rect.right - t.rect.left);
     const UINT fullH = static_cast<UINT>(t.rect.bottom - t.rect.top);
     if (renderScale < 0.25f) renderScale = 0.25f;
     if (renderScale > 1.0f) renderScale = 1.0f;
-    t.width = static_cast<UINT>(static_cast<float>(fullW) * renderScale);
-    t.height = static_cast<UINT>(static_cast<float>(fullH) * renderScale);
-    if (t.width < 16) t.width = 16;
-    if (t.height < 16) t.height = 16;
+    w = static_cast<UINT>(static_cast<float>(fullW) * renderScale);
+    h = static_cast<UINT>(static_cast<float>(fullH) * renderScale);
+    if (w < 16) w = 16;
+    if (h < 16) h = 16;
+}
+}  // namespace
+
+bool Renderer::ResizeTarget(RenderTarget& t, float renderScale) {
+    if (!device_ || !t.swap) return false;
+    UINT w = 0, h = 0;
+    ScaledSize(t, renderScale, w, h);
+    if (w == t.width && h == t.height) return true;
+    ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+    t.rtv.Reset();
+    if (FAILED(t.swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) return false;
+    t.width = w;
+    t.height = h;
+    ComPtr<ID3D11Texture2D> back;
+    if (FAILED(t.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), back.PutVoid()))) return false;
+    return SUCCEEDED(device_->CreateRenderTargetView(back.Get(), nullptr, t.rtv.Put()));
+}
+
+bool Renderer::RenderShaderToPixels(const std::string& fullSource, UINT w, UINT h, float time,
+                                    std::vector<uint8_t>& bgra, std::string* errors) {
+    if (!device_) return false;
+    std::vector<uint8_t> code;
+    const bool ok = CompileShader(fullSource, "litewall_ps_main", "ps_4_0", code, errors);
+    UnloadShaderCompiler();
+    ComPtr<ID3D11PixelShader> ps;
+    if (!ok || FAILED(device_->CreatePixelShader(code.data(), code.size(), nullptr, ps.Put()))) return false;
+    ComPtr<ID3D11PixelShader> saved = wallpaperPS_;
+    wallpaperPS_ = ps;
+    RenderTarget t;
+    ComPtr<ID3D11Texture2D> tex;
+    UINT rw = 0, rh = 0;
+    bool drawn = CreateOffscreenTarget(t, w, h, tex);
+    if (drawn) {
+        // Origin at the virtual screen's corner so iOffset is zero.
+        const LONG vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        t.rect = {vx, vy, vx + static_cast<LONG>(w), vy + static_cast<LONG>(h)};
+        drawn = DrawShader(t, time, 1.0f / 30.0f, time * 30.0f) && Readback(tex.Get(), bgra, rw, rh);
+    }
+    ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+    wallpaperPS_ = saved;
+    return drawn;
+}
+
+bool Renderer::CreateTarget(RenderTarget& t, bool bitblt, float renderScale) {
+    if (!device_) return false;
+    ScaledSize(t, renderScale, t.width, t.height);
 
     DXGI_SWAP_CHAIN_DESC1 d{};
     d.Width = t.width;
