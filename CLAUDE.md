@@ -34,7 +34,9 @@ a shader at 30 FPS; 0 % GPU and ~0 % CPU when paused.
 | `video.h/.cpp` | `VideoSource`: MF source reader with a DXGI device manager (hardware decode), NV12/RGB32 output into an SRV texture, seamless loop, software fallback |
 | `pause_monitor.h/.cpp` | `PauseMonitor`: WinEvent hooks (location changes scoped to the foreground process), debounced occlusion scan, WTS lock, display/AC power notifications, suspend, `SHQueryUserNotificationState` |
 | `settings.h/.cpp` | `Settings` (INI in `%APPDATA%\LiteWall\settings.ini`, written as UTF-16 so paths survive), HKCU Run autostart |
-| `tray.h/.cpp` | Tray icon (`NOTIFYICON_VERSION_4`), context menu, balloon errors, open-file dialogs |
+| `tray.h/.cpp` | Tray icon (`NOTIFYICON_VERSION_4`), Open/Exit menu, Library/Settings menus for the flyout, balloon errors, open-file dialogs |
+| `flyout.h/.cpp` | `Flyout`: the tray panel. Win32 popup + Direct2D `HwndRenderTarget` + DirectWrite (both `LoadLibrary`'d on first open). DWM acrylic/rounded corners on Win11, hand-drawn solid panel on Win10. Created on open, destroyed (all resources) on close. Redraws only on input, animation (timer runs only while animating) and the 1 s stats tick. Talks to `App` through `FlyoutDelegate` |
+| `flyout_uia.cpp` | UI Automation providers for the flyout (buttons/Invoke, switches/Toggle, segmented controls and wallpaper grid/Selection, speed/RangeValue). `UIAutomationCore.dll` is loaded only when a UIA client asks |
 | `selftest.h/.cpp` | Headless test: renders every built-in shader and the GLSL path offscreen, optionally decodes and loops a video, writes BMPs plus `selftest.txt` |
 | `common.h/.cpp` | Windows header setup, `ComPtr`, `Log` (OutputDebugString, Debug builds only), paths, QPC clock |
 | `resource.rc`, `litewall.manifest` | Icon, version info, manifest (PerMonitorV2 DPI, Win10 compat, segment heap) |
@@ -102,6 +104,23 @@ taken from `// name:` comments).
 - CPU numbers from CI come from WARP (software rasterization of every pixel),
   so they say nothing about real-GPU CPU use. Memory numbers are meaningful.
 - Tags `v*` publish a GitHub Release with the MSVC exe.
+
+## Flyout notes
+
+- Layout constants are DIPs at 96 DPI; the render target is created with the
+  monitor's DPI so D2D scales everything. Controls are a flat list (`Control`)
+  used for painting, hit-testing, focus order and UIA alike.
+- Text on the accent is `#0B1020`; the accent from the registry is lightened
+  until it reaches 4.6:1 against that.
+- DWM's `DWMWCP_ROUND` radius is fixed at 8 px on Windows 11, so the 12 px
+  radius only exists in the Win10 hand-drawn fallback.
+- The acrylic backdrop is not faded (a layered window would lose it); the
+  content fades and slides over 150 ms.
+- Thumbnails: `App::GetThumbnail` renders once (shader: `Renderer::RenderShaderToPixels`;
+  video: a second `VideoSource`) and caches raw BGRA in `%APPDATA%\LiteWall\thumbs`.
+  They load after the open animation finishes.
+- `--flyout-test` (CI) reports first-frame latency, CPU and private working
+  set before/while open/after close.
 
 ## Ideas / known gaps
 

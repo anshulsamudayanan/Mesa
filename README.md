@@ -9,7 +9,8 @@ behind your desktop icons. It is designed above all to use as little CPU, GPU
 and memory as possible.
 
 - One ~350 KB `LiteWall.exe`: no installer, no runtime, no DLLs to ship.
-- Lives in the system tray, with no main window.
+- Lives in the system tray, with no main window. Click the icon for a small
+  control panel (flyout).
 - **Pauses itself completely** (0 % GPU, ~0 % CPU) when you can't see the
   wallpaper: a fullscreen game or app, a maximized window (checked per
   monitor), a locked screen, the display turned off, sleep, or, optionally,
@@ -24,35 +25,43 @@ page. Every push also produces a build artifact on the
 [Actions](https://github.com/anshulsamudayanan/mesa/actions/workflows/build.yml) tab.
 
 Put the exe anywhere and run it. A tray icon appears and the wallpaper starts.
-Right-click the icon for the menu. Windows SmartScreen may warn about an
+Left-click the icon to open the control panel; right-click it for *Open* / *Exit*. Windows SmartScreen may warn about an
 unsigned download; choose *More info → Run anyway*.
 
-To uninstall, untick *Start with Windows*, exit from the tray menu, delete the
+To uninstall, untick *Start with Windows*, exit from the tray icon, delete the
 exe, and optionally delete `%APPDATA%\LiteWall`.
 
-## Tray menu
+## Tray flyout
 
-| Item | What it does |
+Left-click the tray icon to open the flyout (click it again, press Esc, or click
+elsewhere to close it). Right-click the icon for a minimal *Open* / *Exit* menu.
+Every change takes effect on the running wallpaper immediately and is saved.
+
+| Part | What it does |
 |---|---|
-| Wallpaper → *Gradient Flow / Starfield / Gentle Waves* | Built-in shaders |
-| Wallpaper → Open video file... | MP4, WebM, MKV, MOV, WMV (whatever Media Foundation can decode) |
-| Wallpaper → Open shader file... | `.hlsl`, or `.glsl` / `.frag` (Shadertoy style) |
-| Wallpaper → Reload file | Re-reads the current shader/video, handy while editing a shader |
-| Frame rate | 15 / 24 / 30 (default) / 60 FPS cap |
-| Video scaling | Fill (crop), Fit (letterbox), Stretch |
-| Pause / Resume | Manual pause |
+| Header | Current wallpaper and whether it is running; the round button pauses / resumes |
+| Wallpapers | Your 5 most recently used wallpapers with live thumbnails (shaders render one frame; videos grab one frame, cached in `%APPDATA%\LiteWall\thumbs`). Click to apply. **+** opens a file picker for a video or shader. **Library** lists the built-in shaders and *Open video / shader file...* |
+| Frame rate | 15 / 30 / 60 FPS cap (24 FPS is in the Settings menu) |
+| Render scale | 50 / 75 / 100 % of the monitor resolution (DWM upscales for free) |
+| Speed | 0.25x to 2.00x animation and playback speed |
 | Pause on battery | Stop animating when unplugged |
-| Pause when a window is maximized | Per-monitor occlusion pause (on by default) |
+| Pause for fullscreen apps | Pause for fullscreen games/videos and for maximized windows (per monitor) |
 | Start with Windows | Adds/removes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LiteWall` |
-| Open settings folder | Opens `%APPDATA%\LiteWall` |
-| Exit | Quits and restores your static wallpaper |
+| Footer | Live frame rate, CPU and memory (Task Manager's *Memory* column), updated each second while open. Gear: video scaling, 24 FPS, edit the settings file, open the settings folder. Power: exit and restore your static wallpaper |
+
+The flyout follows the system light/dark setting and the Windows accent colour,
+uses the Windows 11 acrylic backdrop (solid panel on Windows 10), and is fully
+keyboard accessible (Tab / Shift+Tab, arrows in the segmented controls and the
+wallpaper grid, Enter / Space) and exposed to Narrator through UI Automation.
+It exists only while open: its window, Direct2D/DirectWrite objects and
+thumbnails are freed on close.
 
 Hover the icon to see the current wallpaper and whether it is running or why it
 is paused.
 
 ## Settings file
 
-`%APPDATA%\LiteWall\settings.ini`. Everything in the menu is saved here, plus a
+`%APPDATA%\LiteWall\settings.ini`. Everything in the flyout is saved here, plus a
 few extra knobs you can edit by hand (exit LiteWall first):
 
 ```ini
@@ -70,6 +79,8 @@ release_after_seconds=30  ; free GPU/decoder memory after being paused this long
 video_fit=cover           ; cover | contain | stretch
 eco_qos=1                 ; Windows 11 efficiency mode for the process
 watchdog=1                ; helper process restores the wallpaper if LiteWall is killed
+speed_percent=100         ; 25..200 in steps of 25
+recent0=builtin:0         ; recent0..recent4: the flyout's wallpaper grid (builtin:N, shader:PATH, video:PATH)
 ```
 
 `render_scale_percent=50` is a great setting for soft shaders on a 4K
@@ -117,6 +128,7 @@ Warnings are errors by default (`/W4 /WX`, or `-Wall -Wextra -Wpedantic
 | `--fps N` | Override the FPS cap |
 | `--exit-after S` | Quit after S seconds |
 | `--report FILE` | On exit, write stats: attach mode, frames, CPU time, memory |
+| `--flyout-test` | Open the flyout at 5 s and close it at 11 s; with `--report`, adds open latency and CPU/memory before, during and after |
 | `--selftest DIR [--video FILE]` | Headless test: render every built-in shader (and optionally a video) offscreen to BMPs plus a pass/fail report |
 
 ### Releases
