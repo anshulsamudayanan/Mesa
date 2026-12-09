@@ -56,6 +56,7 @@ public:
 private:
     bool OpenReader(const std::wstring& path, bool hardware, std::string* error);
     bool ConfigureOutput();
+    std::string DiagnoseCodec() const;   // human-readable reason when nothing decodes
     bool ReadOne(bool& endOfStream);      // decode one sample into frameTex_
     bool UploadSample(IMFSample* sample);
     bool EnsureFrameTexture(UINT w, UINT h, DXGI_FORMAT fmt);

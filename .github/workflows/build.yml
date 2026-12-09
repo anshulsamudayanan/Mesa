@@ -41,6 +41,18 @@ jobs:
           # The test clip is 320x180 (coded as 320x192): padding rows must be cropped.
           if (-not (Select-String -Path test-results/selftest.txt -Pattern 'video: 320x180 ' -Quiet)) { throw "video picture size not taken from the display aperture" }
 
+      - name: HEVC 10-bit clip (decodes via P010, or reports the missing Store codec clearly)
+        shell: pwsh
+        run: |
+          $out = "$PWD\test-results\hevc"
+          $p = Start-Process build/Release/LiteWall.exe -Wait -PassThru -ArgumentList @('--selftest', $out, '--video', "$PWD\tests\media\test_hevc10.mp4")
+          $text = Get-Content "$out\selftest.txt" -Raw
+          $text
+          $decoded = $text -match 'PASS video decode'
+          $explained = $text -match 'HEVC \(H\.265\)' -and $text -match 'HEVC Video Extensions'
+          if (-not ($decoded -or $explained)) { throw "HEVC clip neither decoded nor produced the codec explanation" }
+          if ($decoded) { "HEVC decoder present: P010 path works" } else { "No HEVC decoder on this image: error message verified" }
+
       - name: Desktop smoke test (attach behind icons, measure, screenshot)
         shell: pwsh
         run: |

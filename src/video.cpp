@@ -18,6 +18,8 @@ using MFCreateAttributesFn = HRESULT(WINAPI*)(IMFAttributes**, UINT32);
 using MFCreateMediaTypeFn = HRESULT(WINAPI*)(IMFMediaType**);
 using MFCreateDXGIDeviceManagerFn = HRESULT(WINAPI*)(UINT*, IMFDXGIDeviceManager**);
 using MFCreateSourceReaderFromURLFn = HRESULT(WINAPI*)(LPCWSTR, IMFAttributes*, IMFSourceReader**);
+using MFTEnumExFn = HRESULT(WINAPI*)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO*, const MFT_REGISTER_TYPE_INFO*,
+                                     IMFActivate***, UINT32*);
 
 struct MfApi {
     HMODULE plat = nullptr, rw = nullptr;
@@ -27,6 +29,7 @@ struct MfApi {
     MFCreateMediaTypeFn CreateMediaType = nullptr;
     MFCreateDXGIDeviceManagerFn CreateDXGIDeviceManager = nullptr;
     MFCreateSourceReaderFromURLFn CreateSourceReaderFromURL = nullptr;
+    MFTEnumExFn TEnumEx = nullptr;   // optional, diagnostics only
     bool started = false;
 } g_mf;
 
@@ -49,6 +52,7 @@ bool MfStart() {
         g_mf.CreateMediaType = Proc<MFCreateMediaTypeFn>(g_mf.plat, "MFCreateMediaType");
         g_mf.CreateDXGIDeviceManager = Proc<MFCreateDXGIDeviceManagerFn>(g_mf.plat, "MFCreateDXGIDeviceManager");
         g_mf.CreateSourceReaderFromURL = Proc<MFCreateSourceReaderFromURLFn>(g_mf.rw, "MFCreateSourceReaderFromURL");
+        g_mf.TEnumEx = Proc<MFTEnumExFn>(g_mf.plat, "MFTEnumEx");
     }
     if (!g_mf.Startup || !g_mf.Shutdown || !g_mf.CreateAttributes || !g_mf.CreateMediaType ||
         !g_mf.CreateDXGIDeviceManager || !g_mf.CreateSourceReaderFromURL) {
@@ -136,7 +140,7 @@ bool VideoSource::OpenReader(const std::wstring& path, bool hardware, std::strin
     reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
     reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
 
-    if (!ConfigureOutput()) { *error = "No usable video output format."; return false; }
+    if (!ConfigureOutput()) { *error = DiagnoseCodec(); return false; }
 
     // Duration (for the selftest / UI only; looping uses actual timestamps).
     PROPVARIANT var;
@@ -160,19 +164,27 @@ bool VideoSource::OpenReader(const std::wstring& path, bool hardware, std::strin
 bool VideoSource::ConfigureOutput() {
     // NV12 straight from the decoder is the cheapest path; it needs NV12
     // shader sampling (Windows 8+ / FL 11 hardware). Otherwise ask for RGB32.
-    UINT support = 0;
-    const bool canSampleNv12 = hardware_ &&
-        SUCCEEDED(device_->CheckFormatSupport(DXGI_FORMAT_NV12, &support)) &&
-        (support & D3D11_FORMAT_SUPPORT_TEXTURE2D) && (support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE);
-    const GUID candidates[2] = {MFVideoFormat_NV12, MFVideoFormat_RGB32};
+    auto canSample = [this](DXGI_FORMAT f) {
+        UINT support = 0;
+        return hardware_ && SUCCEEDED(device_->CheckFormatSupport(f, &support)) &&
+               (support & D3D11_FORMAT_SUPPORT_TEXTURE2D) && (support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE);
+    };
+    // Planar YUV straight from the GPU decoder is the cheapest path: NV12 for
+    // 8-bit video, P010 for 10-bit (e.g. HEVC Main10) when the decoder won't
+    // down-convert. RGB32 (converted by MF) is the last resort.
+    GUID candidates[3];
+    int count = 0;
+    if (canSample(DXGI_FORMAT_NV12)) candidates[count++] = MFVideoFormat_NV12;
+    if (canSample(DXGI_FORMAT_P010)) candidates[count++] = MFVideoFormat_P010;
+    candidates[count++] = MFVideoFormat_RGB32;
     const DWORD stream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
-    for (int i = canSampleNv12 ? 0 : 1; i < 2; ++i) {
+    for (int i = 0; i < count; ++i) {
         ComPtr<IMFMediaType> type;
         if (FAILED(g_mf.CreateMediaType(type.Put()))) return false;
         type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
         type->SetGUID(MF_MT_SUBTYPE, candidates[i]);
         if (SUCCEEDED(reader_->SetCurrentMediaType(stream, nullptr, type.Get()))) {
-            nv12_ = i == 0;
+            nv12_ = !IsEqualGUID(candidates[i], MFVideoFormat_RGB32);   // planar YUV on the GPU
             ComPtr<IMFMediaType> actual;
             if (FAILED(reader_->GetCurrentMediaType(stream, actual.Put()))) return false;
             UINT64 size = 0, rate = 0;
@@ -200,6 +212,57 @@ bool VideoSource::ConfigureOutput() {
         }
     }
     return false;
+}
+
+std::string VideoSource::DiagnoseCodec() const {
+    // Explain *why* nothing could be decoded: almost always a codec whose
+    // decoder isn't installed (Windows ships HEVC/VP9/AV1 decoders via the Store).
+    ComPtr<IMFMediaType> native;
+    GUID sub{};
+    if (!reader_ || FAILED(reader_->GetNativeMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0,
+                                                       native.Put())) ||
+        FAILED(native->GetGUID(MF_MT_SUBTYPE, &sub))) {
+        return "No usable video output format.";
+    }
+    const char* codec = "this codec";
+    const char* store = nullptr;
+    if (IsEqualGUID(sub, MFVideoFormat_HEVC) || IsEqualGUID(sub, MFVideoFormat_HEVC_ES)) {
+        codec = "HEVC (H.265)"; store = "HEVC Video Extensions";
+    } else if (IsEqualGUID(sub, MFVideoFormat_VP90)) {
+        codec = "VP9"; store = "VP9 Video Extensions";
+    } else if (IsEqualGUID(sub, MFVideoFormat_AV1)) {
+        codec = "AV1"; store = "AV1 Video Extension";
+    } else if (IsEqualGUID(sub, MFVideoFormat_H264)) {
+        codec = "H.264";
+    }
+    // Is any decoder for it registered at all?
+    bool haveDecoder = true;
+    if (g_mf.TEnumEx) {
+        MFT_REGISTER_TYPE_INFO in{MFMediaType_Video, sub};
+        IMFActivate** acts = nullptr;
+        UINT32 n = 0;
+        if (SUCCEEDED(g_mf.TEnumEx(MFT_CATEGORY_VIDEO_DECODER,
+                                   MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_HARDWARE |
+                                       MFT_ENUM_FLAG_SORTANDFILTER,
+                                   &in, nullptr, &acts, &n))) {
+            for (UINT32 i = 0; i < n; ++i) acts[i]->Release();
+            CoTaskMemFree(acts);
+            haveDecoder = n > 0;
+        }
+    }
+    char buf[400];
+    if (!haveDecoder && store) {
+        snprintf(buf, sizeof(buf),
+                 "This video uses %s, and Windows has no decoder for it installed.\n\n"
+                 "Install \"%s\" from the Microsoft Store, or convert the video to H.264 MP4.", codec, store);
+    } else if (!haveDecoder) {
+        snprintf(buf, sizeof(buf), "This video uses %s, and Windows has no decoder for it installed. "
+                 "Convert it to H.264 MP4.", codec);
+    } else {
+        snprintf(buf, sizeof(buf), "The %s decoder could not produce a format LiteWall can display "
+                 "(NV12, P010 or RGB32).", codec);
+    }
+    return buf;
 }
 
 void VideoSource::ComputeColorMatrix(UINT32 matrix, UINT32 range) {
