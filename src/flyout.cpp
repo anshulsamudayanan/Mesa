@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace lw {
+namespace mesa {
 
 // Implemented in flyout_uia.cpp.
 LRESULT FlyoutUiaGetObject(Flyout* f, HWND wnd, WPARAM wp, LPARAM lp, UiaElement** root, UiaOwner** owner);
@@ -22,7 +22,7 @@ void FlyoutUiaRaiseName(UiaOwner* owner, int controlId);
 
 namespace {
 
-constexpr wchar_t kFlyoutClass[] = L"LiteWallFlyout";
+constexpr wchar_t kFlyoutClass[] = L"MesaWallpaper_Flyout";
 constexpr UINT_PTR kTimerAnim = 1;
 constexpr UINT_PTR kTimerStats = 2;
 constexpr UINT WM_APP_LOADTHUMBS = WM_APP + 20;
@@ -225,7 +225,7 @@ bool Flyout::Open(HINSTANCE inst, const RECT& anchor, bool keepOpenOnFocusLoss) 
     LoadTheme();
     Layout();
 
-    wnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kFlyoutClass, L"LiteWall",
+    wnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kFlyoutClass, L"Mesa",
                            WS_POPUP | WS_THICKFRAME, 0, 0, 10, 10, nullptr, nullptr, inst, this);
     if (!wnd_) return false;
     ApplyWindowFrame();
@@ -635,7 +635,7 @@ void Flyout::Paint() {
                     geo->Release();
                 }
                 const float tx = kPad + 36.0f + 12.0f, tw = c.x - 12.0f - tx;
-                text(L"LiteWall", fmtTitle_, tx, hy + 4.0f, tw, 20.0f, p.text1, 1.0f);
+                text(L"Mesa", fmtTitle_, tx, hy + 4.0f, tw, 20.0f, p.text1, 1.0f);
                 std::wstring sub = model_.wallpaperName + (model_.paused || model_.autoPaused ? L" \x00B7 Paused" : L" \x00B7 Running");
                 text(sub.c_str(), fmtSub_, tx, hy + 24.0f, tw, 16.0f, p.text2, 1.0f);
                 // Round pause / play button.
@@ -888,7 +888,7 @@ std::wstring Flyout::AccessibleName(const Control& c) const {
             return buf;
         case Kind::Slider: return L"Speed";
         case Kind::Switch: return kSwitchLabels[c.value];
-        case Kind::IconButton: return c.id == kIdSettings ? L"Settings" : L"Exit LiteWall";
+        case Kind::IconButton: return c.id == kIdSettings ? L"Settings" : L"Exit Mesa";
         default: return L"";
     }
 }
@@ -1221,4 +1221,4 @@ void FlyoutPostActivate(HWND wnd, int controlId) {
     PostMessageW(wnd, WM_APP_UIA_ACTIVATE, static_cast<WPARAM>(controlId), 0);
 }
 
-}  // namespace lw
+}  // namespace mesa

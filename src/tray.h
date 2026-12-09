@@ -1,4 +1,4 @@
-// LiteWall - system tray icon and context menu (the app's only UI).
+// Mesa - system tray icon and context menu (the app's only UI).
 #pragma once
 
 #include "common.h"
@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace lw {
+namespace mesa {
 
 constexpr UINT WM_APP_TRAY = WM_APP + 1;
 
@@ -73,4 +73,4 @@ enum class FileKind { Any, Video, Shader };
 // Open-file dialog; returns an empty string if cancelled.
 std::wstring BrowseForFile(HWND owner, FileKind kind);
 
-}  // namespace lw
+}  // namespace mesa

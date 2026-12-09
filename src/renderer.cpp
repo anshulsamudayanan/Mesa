@@ -4,11 +4,11 @@
 
 #include <vector>
 
-namespace lw {
+namespace mesa {
 
 namespace {
 
-struct FrameConstants {  // matches LiteWallConstants (b0)
+struct FrameConstants {  // matches MesaConstants (b0)
     float time, timeDelta;
     float resolution[2];
     float offset[2];
@@ -144,7 +144,7 @@ bool Renderer::RenderShaderToPixels(const std::string& fullSource, UINT w, UINT 
                                     std::vector<uint8_t>& bgra, std::string* errors) {
     if (!device_) return false;
     std::vector<uint8_t> code;
-    const bool ok = CompileShader(fullSource, "litewall_ps_main", "ps_4_0", code, errors);
+    const bool ok = CompileShader(fullSource, "mesa_ps_main", "ps_4_0", code, errors);
     UnloadShaderCompiler();
     ComPtr<ID3D11PixelShader> ps;
     if (!ok || FAILED(device_->CreatePixelShader(code.data(), code.size(), nullptr, ps.Put()))) return false;
@@ -248,7 +248,7 @@ void Renderer::ReleaseTarget(RenderTarget& t) {
 bool Renderer::SetWallpaperShader(const std::string& fullSource, std::string* errors) {
     if (!device_) return false;
     std::vector<uint8_t> code;
-    bool ok = CompileShader(fullSource, "litewall_ps_main", "ps_4_0", code, errors);
+    bool ok = CompileShader(fullSource, "mesa_ps_main", "ps_4_0", code, errors);
     UnloadShaderCompiler();   // free ~4 MB of compiler code right away
     if (!ok) return false;
     ComPtr<ID3D11PixelShader> ps;
@@ -362,4 +362,4 @@ bool Renderer::Present(RenderTarget& t) {
     return SUCCEEDED(hr);
 }
 
-}  // namespace lw
+}  // namespace mesa

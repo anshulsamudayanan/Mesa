@@ -3,13 +3,13 @@
 #include <cwchar>
 #include <cwctype>
 
-namespace lw {
+namespace mesa {
 
 namespace {
 
-constexpr wchar_t kSection[] = L"LiteWall";
+constexpr wchar_t kSection[] = L"Mesa";
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr wchar_t kRunValue[] = L"LiteWall";
+constexpr wchar_t kRunValue[] = L"Mesa";
 
 std::wstring ReadString(const std::wstring& file, const wchar_t* key, const wchar_t* def) {
     wchar_t buf[MAX_PATH * 2] = {};
@@ -166,4 +166,4 @@ bool SetAutostart(bool enable) {
     return st == ERROR_SUCCESS;
 }
 
-}  // namespace lw
+}  // namespace mesa

@@ -1,4 +1,4 @@
-// LiteWall - decides when rendering must pause, using system notifications
+// Mesa - decides when rendering must pause, using system notifications
 // (WinEvent hooks, WTS session changes, power settings) rather than polling.
 #pragma once
 
@@ -7,7 +7,7 @@
 
 #include <vector>
 
-namespace lw {
+namespace mesa {
 
 // Posted to the control window (debounced) when window layout may have changed.
 constexpr UINT_PTR kTimerOcclusion = 10;
@@ -56,4 +56,4 @@ private:
     bool onBattery_ = false;
 };
 
-}  // namespace lw
+}  // namespace mesa

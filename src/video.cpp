@@ -7,7 +7,7 @@
 
 #include <vector>
 
-namespace lw {
+namespace mesa {
 
 namespace {
 
@@ -263,7 +263,7 @@ std::string VideoSource::DiagnoseCodec() const {
         snprintf(buf, sizeof(buf), "This video uses %s, and Windows has no decoder for it installed. "
                  "Convert it to H.264 MP4.", codec);
     } else {
-        snprintf(buf, sizeof(buf), "The %s decoder could not produce a format LiteWall can display "
+        snprintf(buf, sizeof(buf), "The %s decoder could not produce a format Mesa can display "
                  "(NV12, P010 or RGB32).", codec);
     }
     return buf;
@@ -478,4 +478,4 @@ void VideoSource::Close() {
     if (mfStarted_) { MfStop(); mfStarted_ = false; }   // tears down MF work queues / decoder threads
 }
 
-}  // namespace lw
+}  // namespace mesa

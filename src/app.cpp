@@ -8,12 +8,12 @@
 #include <cstdio>
 #include <cstring>
 
-namespace lw {
+namespace mesa {
 
 namespace {
 
-constexpr wchar_t kControlClass[] = L"LiteWallControl";
-constexpr wchar_t kWallpaperClass[] = L"LiteWallWallpaper";
+constexpr wchar_t kControlClass[] = L"MesaWallpaper_Control";
+constexpr wchar_t kWallpaperClass[] = L"MesaWallpaper_Wallpaper";
 constexpr UINT_PTR kTimerExitAfter = 1;
 constexpr UINT_PTR kTimerRebuild = 2;
 constexpr UINT_PTR kTimerRelease = 3;
@@ -107,7 +107,7 @@ int App::Run(HINSTANCE inst, const Options& opt) {
     // Hidden top-level window (never shown). Not message-only: those don't
     // receive broadcasts such as TaskbarCreated / WM_DISPLAYCHANGE, and can't
     // own a tray menu.
-    control_ = CreateWindowExW(WS_EX_TOOLWINDOW, kControlClass, L"LiteWall", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+    control_ = CreateWindowExW(WS_EX_TOOLWINDOW, kControlClass, L"Mesa", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
                                inst_, this);
     if (!control_) return 1;
     g_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
@@ -122,8 +122,8 @@ int App::Run(HINSTANCE inst, const Options& opt) {
     if (!opt_.windowed) RememberOriginalWallpaper();
     startTime_ = NowSeconds();
     if (!CreateGpuResources()) {
-        MessageBoxW(nullptr, L"LiteWall could not initialize Direct3D 11 or attach to the desktop.",
-                    L"LiteWall", MB_ICONERROR);
+        MessageBoxW(nullptr, L"Mesa could not initialize Direct3D 11 or attach to the desktop.",
+                    L"Mesa", MB_ICONERROR);
     }
     pause_.Start(control_);
     if (opt_.exitAfterSeconds > 0) {
@@ -337,7 +337,7 @@ void App::ReportSourceError() {
     // Never fail silently: a black wallpaper with no explanation is the worst outcome.
     std::wstring msg(lastError_.begin(), lastError_.end());   // MF/compiler messages are ASCII
     if (msg.empty()) msg = L"Unknown error.";
-    tray_.ShowError(L"LiteWall could not play this wallpaper", msg);
+    tray_.ShowError(L"Mesa could not play this wallpaper", msg);
     UpdateTooltip();
 }
 
@@ -492,7 +492,7 @@ std::wstring App::SourceDisplayName() const {
 }
 
 void App::UpdateTooltip() {
-    std::wstring tip = L"LiteWall - " + SourceDisplayName() + L"\n";
+    std::wstring tip = L"Mesa - " + SourceDisplayName() + L"\n";
     tip += sourceError_ ? L"error loading wallpaper" : PauseReasonText(CurrentPauseReason());
     tray_.SetTooltip(tip);
 }
@@ -512,7 +512,7 @@ bool App::SwitchSource(SourceType type, int builtinIndex, const std::wstring& pa
     if (!LoadSource()) {
         std::wstring msg = L"Could not load this wallpaper:\n\n";
         msg += std::wstring(lastError_.begin(), lastError_.end());   // compiler/MF messages are ASCII
-        MessageBoxW(control_, msg.c_str(), L"LiteWall", MB_ICONWARNING | MB_OK | MB_SETFOREGROUND);
+        MessageBoxW(control_, msg.c_str(), L"Mesa", MB_ICONWARNING | MB_OK | MB_SETFOREGROUND);
         settings_ = previous;
         sourceError_ = !LoadSource();
         UpdateTooltip();
@@ -566,8 +566,8 @@ void App::OnTrayCommand(UINT cmd, HWND owner) {
             EvaluatePause();
             break;
         case kCmdAutostart:
-            if (!lw::SetAutostart(!IsAutostartEnabled())) {
-                tray_.ShowError(L"LiteWall", L"Could not change the Windows startup setting.");
+            if (!mesa::SetAutostart(!IsAutostartEnabled())) {
+                tray_.ShowError(L"Mesa", L"Could not change the Windows startup setting.");
             }
             break;
         case kCmdFitCover:
@@ -847,11 +847,11 @@ void App::AddWallpaper(HWND owner) {
 }
 
 void App::ShowLibraryMenu(HWND owner, POINT pt) {
-    OnTrayCommand(lw::ShowLibraryMenu(owner, pt, MenuState()), owner);
+    OnTrayCommand(mesa::ShowLibraryMenu(owner, pt, MenuState()), owner);
 }
 
 void App::ShowSettingsMenu(HWND owner, POINT pt) {
-    OnTrayCommand(lw::ShowSettingsMenu(owner, pt, MenuState()), owner);
+    OnTrayCommand(mesa::ShowSettingsMenu(owner, pt, MenuState()), owner);
 }
 
 void App::SetFps(int fps) {
@@ -891,7 +891,7 @@ void App::SetPauseForFullscreen(bool on) {
 }
 
 void App::SetAutostart(bool on) {
-    if (!lw::SetAutostart(on)) tray_.ShowError(L"LiteWall", L"Could not change the Windows startup setting.");
+    if (!mesa::SetAutostart(on)) tray_.ShowError(L"Mesa", L"Could not change the Windows startup setting.");
 }
 
 void App::ExitApp() { PostQuitMessage(0); }
@@ -911,7 +911,7 @@ bool App::GetThumbnail(int index, UINT w, UINT h, std::vector<uint8_t>& bgra) {
     std::wstring p;
     if (!Settings::DecodeSource(entry, t, b, p)) return false;
 
-    // Disk cache: %APPDATA%\LiteWall\thumbs\<hash>.bgra, keyed by the entry, the
+    // Disk cache: %APPDATA%\Mesa\thumbs\<hash>.bgra, keyed by the entry, the
     // size, and the file's size + timestamp (so edited files re-render).
     unsigned long long key = Fnv1a(entry.data(), entry.size() * sizeof(wchar_t));
     const UINT dims[3] = {w, h, 1};   // last value: cache format version
@@ -994,4 +994,4 @@ bool App::RenderThumbnail(SourceType type, int builtinIndex, const std::wstring&
     return r->RenderShaderToPixels(BuildWallpaperShader(body, lang), w, h, 12.0f, bgra, nullptr);
 }
 
-}  // namespace lw
+}  // namespace mesa

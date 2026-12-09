@@ -1,4 +1,4 @@
-// LiteWall - shared helpers: Windows headers, a tiny COM smart pointer, logging.
+// Mesa - shared helpers: Windows headers, a tiny COM smart pointer, logging.
 #pragma once
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -19,7 +19,7 @@
 #include <string>
 #include <utility>
 
-namespace lw {
+namespace mesa {
 
 // Minimal intrusive COM pointer (avoids pulling in WRL/ATL).
 template <class T>
@@ -59,14 +59,14 @@ private:
 };
 
 // Debug logging via OutputDebugString (view with DebugView / a debugger).
-// Compiled to a no-op unless LITEWALL_LOGGING is defined (Debug builds).
+// Compiled to a no-op unless MESA_LOGGING is defined (Debug builds).
 void Log(const wchar_t* fmt, ...);
 
 // Process-wide flag: set when running in --window debug mode.
 std::wstring ExeDirectory();
-std::wstring AppDataDirectory();  // %APPDATA%\LiteWall (created on demand)
+std::wstring AppDataDirectory();  // %APPDATA%\Mesa (created on demand)
 
 // Monotonic clock in seconds.
 double NowSeconds();
 
-}  // namespace lw
+}  // namespace mesa

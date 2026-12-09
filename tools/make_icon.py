@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates assets/litewall.ico (16-256 px, PNG-compressed entries).
+"""Generates assets/mesa.ico (16-256 px, PNG-compressed entries).
 
 Pure standard library so it runs anywhere:  python3 tools/make_icon.py
 The design: a rounded square with a soft blue->violet gradient and three
@@ -40,6 +40,6 @@ for s, img in zip(sizes, images):
     out += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(img), offset)
     offset += len(img)
 out += b"".join(images)
-path = os.path.join(os.path.dirname(__file__), "..", "assets", "litewall.ico")
+path = os.path.join(os.path.dirname(__file__), "..", "assets", "mesa.ico")
 open(path, "wb").write(out)
 print("wrote", os.path.normpath(path), len(out), "bytes")

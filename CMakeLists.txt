@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
-project(LiteWall VERSION 1.0.0 LANGUAGES CXX RC)
+project(Mesa VERSION 1.0.0 LANGUAGES CXX RC)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "LiteWall targets Windows. Use MSVC, or MinGW-w64 (native or a cross toolchain file).")
+    message(FATAL_ERROR "Mesa targets Windows. Use MSVC, or MinGW-w64 (native or a cross toolchain file).")
 endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -13,11 +13,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(LITEWALL_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+option(MESA_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 
 # --- Built-in shaders ---------------------------------------------------------
 # Add a file to shaders/ and list it here to get a new tray-menu entry.
-set(LITEWALL_BUILTIN_SHADERS
+set(MESA_BUILTIN_SHADERS
     gradient_flow.hlsl
     starfield.hlsl
     waves.hlsl
@@ -25,10 +25,10 @@ set(LITEWALL_BUILTIN_SHADERS
 
 set(SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_shaders.h)
 set(SHADER_DEPS "")
-foreach(s IN LISTS LITEWALL_BUILTIN_SHADERS)
+foreach(s IN LISTS MESA_BUILTIN_SHADERS)
     list(APPEND SHADER_DEPS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s})
 endforeach()
-string(REPLACE ";" "|" SHADER_LIST_ESCAPED "${LITEWALL_BUILTIN_SHADERS}")
+string(REPLACE ";" "|" SHADER_LIST_ESCAPED "${MESA_BUILTIN_SHADERS}")
 add_custom_command(
     OUTPUT ${SHADER_HEADER}
     COMMAND ${CMAKE_COMMAND}
@@ -54,45 +54,46 @@ set(SOURCES
     src/tray.cpp
     src/flyout.cpp
     src/flyout_uia.cpp
+    src/migration.cpp  # TEMPORARY: settings migration from the old name
     src/selftest.cpp
     src/resource.rc
     ${SHADER_HEADER}
 )
 
-add_executable(LiteWall WIN32 ${SOURCES})
-target_include_directories(LiteWall PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_compile_definitions(LiteWall PRIVATE
+add_executable(Mesa WIN32 ${SOURCES})
+target_include_directories(Mesa PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_compile_definitions(Mesa PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 WINVER=0x0A00
-    LITEWALL_VIDEO
-    LITEWALL_VERSION_STRING="${PROJECT_VERSION}"
-    $<$<CONFIG:Debug>:LITEWALL_LOGGING>)
+    MESA_VIDEO
+    MESA_VERSION_STRING="${PROJECT_VERSION}"
+    $<$<CONFIG:Debug>:MESA_LOGGING>)
 
 # Only "core" system DLLs are linked. Media Foundation and d3dcompiler_47 are
 # loaded on demand at runtime (LoadLibrary) so they cost nothing when unused.
-target_link_libraries(LiteWall PRIVATE
+target_link_libraries(Mesa PRIVATE
     d3d11 dxgi dxguid dwmapi shcore psapi wtsapi32 comdlg32 shell32 ole32 oleaut32 user32 gdi32 advapi32 mfuuid uuid)
 
 if(MSVC)
     # Static CRT -> no VC++ redistributable needed.
-    set_property(TARGET LiteWall PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    target_compile_options(LiteWall PRIVATE /W4 /permissive- /utf-8 /GR- /Gy /Gw
+    set_property(TARGET Mesa PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_options(Mesa PRIVATE /W4 /permissive- /utf-8 /GR- /Gy /Gw
         $<$<NOT:$<CONFIG:Debug>>:/O1 /GS->)
-    if(LITEWALL_WARNINGS_AS_ERRORS)
-        target_compile_options(LiteWall PRIVATE /WX)
+    if(MESA_WARNINGS_AS_ERRORS)
+        target_compile_options(Mesa PRIVATE /WX)
     endif()
-    target_link_options(LiteWall PRIVATE /MANIFEST:NO
+    target_link_options(Mesa PRIVATE /MANIFEST:NO
         $<$<NOT:$<CONFIG:Debug>>:/OPT:REF /OPT:ICF /INCREMENTAL:NO>)
 else()
     # MinGW-w64: fully static so the .exe has no libstdc++/libgcc/winpthread DLLs.
-    target_compile_options(LiteWall PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion
+    target_compile_options(Mesa PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion
         -Wno-sign-conversion -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections
         $<$<NOT:$<CONFIG:Debug>>:-Os>)
-    if(LITEWALL_WARNINGS_AS_ERRORS)
-        target_compile_options(LiteWall PRIVATE -Werror)
+    if(MESA_WARNINGS_AS_ERRORS)
+        target_compile_options(Mesa PRIVATE -Werror)
     endif()
-    target_link_options(LiteWall PRIVATE -static -municode -Wl,--gc-sections
+    target_link_options(Mesa PRIVATE -static -municode -Wl,--gc-sections
         $<$<NOT:$<CONFIG:Debug>>:-s>)
 endif()
 
-install(TARGETS LiteWall RUNTIME DESTINATION .)
+install(TARGETS Mesa RUNTIME DESTINATION .)

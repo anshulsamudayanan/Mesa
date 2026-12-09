@@ -4,16 +4,16 @@
 #include <cstdarg>
 #include <cwchar>
 
-namespace lw {
+namespace mesa {
 
 void Log(const wchar_t* fmt, ...) {
-#if defined(LITEWALL_LOGGING)
+#if defined(MESA_LOGGING)
     wchar_t buf[1024];
     va_list args;
     va_start(args, fmt);
     _vsnwprintf_s(buf, _countof(buf), _TRUNCATE, fmt, args);
     va_end(args);
-    OutputDebugStringW(L"[LiteWall] ");
+    OutputDebugStringW(L"[Mesa] ");
     OutputDebugStringW(buf);
     OutputDebugStringW(L"\n");
 #else
@@ -34,7 +34,7 @@ std::wstring AppDataDirectory() {
     std::wstring dir;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming)) && roaming) {
         dir = roaming;
-        dir += L"\\LiteWall";
+        dir += L"\\Mesa";
     }
     if (roaming) CoTaskMemFree(roaming);
     if (dir.empty()) dir = ExeDirectory();
@@ -49,4 +49,4 @@ double NowSeconds() {
     return static_cast<double>(now.QuadPart) / static_cast<double>(freq.QuadPart);
 }
 
-}  // namespace lw
+}  // namespace mesa

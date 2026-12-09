@@ -1,6 +1,6 @@
-# CLAUDE.md: LiteWall architecture and working notes
+# CLAUDE.md: Mesa architecture and working notes
 
-LiteWall is a native Win32 + Direct3D 11 animated wallpaper for Windows 10/11.
+Mesa is a native Win32 + Direct3D 11 animated wallpaper for Windows 10/11.
 **The overriding design goal is minimal CPU, GPU and RAM use.** Every change
 should be judged against that goal. Targets: <1 % CPU and <40 MB RAM animating
 a shader at 30 FPS; 0 % GPU and ~0 % CPU when paused.
@@ -8,12 +8,12 @@ a shader at 30 FPS; 0 % GPU and ~0 % CPU when paused.
 ## Hard rules
 
 - C++17, Win32, D3D11, DXGI, Media Foundation only. No frameworks, no WRL/ATL
-  (use `lw::ComPtr` in `src/common.h`), no iostreams/regex, no exceptions/RTTI
+  (use `mesa::ComPtr` in `src/common.h`), no iostreams/regex, no exceptions/RTTI
   (MinGW builds use `-fno-exceptions -fno-rtti`; MSVC uses `/GR-`).
 - One self-contained `.exe`. Only "core" system DLLs are statically imported.
   `d3dcompiler_47.dll`, `mfplat.dll` and `mfreadwrite.dll` are loaded with
   `LoadLibrary` on demand. Check with
-  `x86_64-w64-mingw32-objdump -p build/LiteWall.exe | grep "DLL Name"`.
+  `x86_64-w64-mingw32-objdump -p build/Mesa.exe | grep "DLL Name"`.
 - Never busy-wait or poll in a tight loop. The only wait is
   `MsgWaitForMultipleObjectsEx` in `App::Run`, and the frame timer is armed only
   while rendering.
@@ -30,26 +30,27 @@ a shader at 30 FPS; 0 % GPU and ~0 % CPU when paused.
 | `app.h/.cpp` | `App`: hidden control window, main loop, frame pacing (high-res waitable timer), per-monitor render targets, pause state machine, long-pause resource release, tray command handling, `--report` writer |
 | `desktop.h/.cpp` | `DesktopHost`: WorkerW/Progman attach (classic vs 24H2 layout), child window creation and z-order, monitor enumeration, wallpaper remember/restore, `DescribeTree()` diagnostics |
 | `renderer.h/.cpp` | `Renderer`: one D3D11 device, swap chain per monitor (flip model, bit-blt fallback), full-screen-triangle draws for shaders and video, offscreen targets and readback for the selftest |
-| `shaders.h/.cpp` | HLSL prelude and epilogue for wallpaper shaders, Shadertoy GLSL compatibility macros, internal VS and video PS, on-demand `D3DCompile` with an on-disk bytecode cache (`%APPDATA%\LiteWall\cache`) |
+| `shaders.h/.cpp` | HLSL prelude and epilogue for wallpaper shaders, Shadertoy GLSL compatibility macros, internal VS and video PS, on-demand `D3DCompile` with an on-disk bytecode cache (`%APPDATA%\Mesa\cache`) |
 | `video.h/.cpp` | `VideoSource`: MF source reader with a DXGI device manager (hardware decode), NV12/RGB32 output into an SRV texture, seamless loop, software fallback |
 | `pause_monitor.h/.cpp` | `PauseMonitor`: WinEvent hooks (location changes scoped to the foreground process), debounced occlusion scan, WTS lock, display/AC power notifications, suspend, `SHQueryUserNotificationState` |
-| `settings.h/.cpp` | `Settings` (INI in `%APPDATA%\LiteWall\settings.ini`, written as UTF-16 so paths survive), HKCU Run autostart |
+| `settings.h/.cpp` | `Settings` (INI in `%APPDATA%\Mesa\settings.ini`, written as UTF-16 so paths survive), HKCU Run autostart |
 | `tray.h/.cpp` | Tray icon (`NOTIFYICON_VERSION_4`), Open/Exit menu, Library/Settings menus for the flyout, balloon errors, open-file dialogs |
 | `flyout.h/.cpp` | `Flyout`: the tray panel. Win32 popup + Direct2D `HwndRenderTarget` + DirectWrite (both `LoadLibrary`'d on first open). DWM acrylic/rounded corners on Win11, hand-drawn solid panel on Win10. Created on open, destroyed (all resources) on close. Redraws only on input, animation (timer runs only while animating) and the 1 s stats tick. Talks to `App` through `FlyoutDelegate` |
 | `flyout_uia.cpp` | UI Automation providers for the flyout (buttons/Invoke, switches/Toggle, segmented controls and wallpaper grid/Selection, speed/RangeValue). `UIAutomationCore.dll` is loaded only when a UIA client asks |
+| `migration.h/.cpp` | **Temporary.** One-time move of `%APPDATA%\LiteWall` and the old Run value from the previous app name (see the file header for how to remove it). The only code that still mentions the old name |
 | `selftest.h/.cpp` | Headless test: renders every built-in shader and the GLSL path offscreen, optionally decodes and loops a video, writes BMPs plus `selftest.txt` |
 | `common.h/.cpp` | Windows header setup, `ComPtr`, `Log` (OutputDebugString, Debug builds only), paths, QPC clock |
-| `resource.rc`, `litewall.manifest` | Icon, version info, manifest (PerMonitorV2 DPI, Win10 compat, segment heap) |
+| `resource.rc`, `mesa.manifest` | Icon, version info, manifest (PerMonitorV2 DPI, Win10 compat, segment heap) |
 
 Built-in shaders live in `shaders/*.hlsl`. `cmake/EmbedShaders.cmake` turns
-the list `LITEWALL_BUILTIN_SHADERS` in `CMakeLists.txt` into
+the list `MESA_BUILTIN_SHADERS` in `CMakeLists.txt` into
 `build/generated/builtin_shaders.h` (raw string literals plus a name table
 taken from `// name:` comments).
 
 ## Runtime flow
 
 1. `wWinMain` parses args, takes the mutex, loads settings, enables EcoQoS,
-   and starts the watchdog (`LiteWall.exe --watchdog <pid>`). The watchdog
+   and starts the watchdog (`Mesa.exe --watchdog <pid>`). The watchdog
    waits on the process handle plus a "clean exit" event, and restores the
    wallpaper if the main process dies without signalling.
 2. `App::Run` creates the control window and tray, then `CreateGpuResources()`:
@@ -117,7 +118,7 @@ taken from `// name:` comments).
 - The acrylic backdrop is not faded (a layered window would lose it); the
   content fades and slides over 150 ms.
 - Thumbnails: `App::GetThumbnail` renders once (shader: `Renderer::RenderShaderToPixels`;
-  video: a second `VideoSource`) and caches raw BGRA in `%APPDATA%\LiteWall\thumbs`.
+  video: a second `VideoSource`) and caches raw BGRA in `%APPDATA%\Mesa\thumbs`.
   They load after the open animation finishes.
 - `--flyout-test` (CI) reports first-frame latency, CPU and private working
   set before/while open/after close.

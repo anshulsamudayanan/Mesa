@@ -1,4 +1,4 @@
-// LiteWall - UI Automation providers for the flyout, so Narrator and other
+// Mesa - UI Automation providers for the flyout, so Narrator and other
 // assistive tools can read and operate every control.
 //
 // The tree: root (the flyout window) -> top-level controls, plus three groups
@@ -15,7 +15,7 @@
 #include <cwchar>
 #include <uiautomation.h>
 
-namespace lw {
+namespace mesa {
 
 void FlyoutPostActivate(HWND wnd, int controlId);   // flyout.cpp
 
@@ -157,7 +157,7 @@ public:
             case UIA_ControlTypePropertyId: *r = VarI4(ControlType()); break;
             case UIA_NamePropertyId: {
                 std::wstring name;
-                if (id_ == kRootId) name = L"LiteWall";
+                if (id_ == kRootId) name = L"Mesa";
                 else if (id_ < 0) name = Flyout::GroupName(-id_);
                 else if (c) name = f->AccessibleName(*c);
                 r->vt = VT_BSTR;
@@ -579,4 +579,4 @@ void FlyoutUiaRaiseName(UiaOwner* owner, int controlId) {
     }
 }
 
-}  // namespace lw
+}  // namespace mesa

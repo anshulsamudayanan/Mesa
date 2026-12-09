@@ -1,4 +1,4 @@
-// LiteWall - desktop integration: placing windows behind the desktop icons,
+// Mesa - desktop integration: placing windows behind the desktop icons,
 // monitor enumeration, and restoring the original static wallpaper.
 #pragma once
 
@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace lw {
+namespace mesa {
 
 struct MonitorInfo {
     HMONITOR handle = nullptr;
@@ -65,4 +65,4 @@ private:
 void RememberOriginalWallpaper();
 void RestoreOriginalWallpaper();
 
-}  // namespace lw
+}  // namespace mesa

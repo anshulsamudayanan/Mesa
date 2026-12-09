@@ -1,4 +1,4 @@
-// LiteWall - tray flyout panel (Win32 + Direct2D/DirectWrite).
+// Mesa - tray flyout panel (Win32 + Direct2D/DirectWrite).
 //
 // Created only while open and destroyed on close, together with every
 // Direct2D/DirectWrite object it owns. It draws only on interaction,
@@ -23,7 +23,7 @@ struct IDWriteFactory;
 struct IDWriteTextFormat;
 struct IDWriteTypography;
 
-namespace lw {
+namespace mesa {
 
 // What the flyout shows; produced by the App on demand.
 struct FlyoutModel {
@@ -212,4 +212,4 @@ private:
     friend class UiaElement;
 };
 
-}  // namespace lw
+}  // namespace mesa

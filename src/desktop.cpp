@@ -4,7 +4,7 @@
 
 #include <cstdio>
 
-namespace lw {
+namespace mesa {
 
 namespace {
 
@@ -127,7 +127,7 @@ HWND DesktopHost::CreateWallpaperWindow(const RECT& r, HINSTANCE inst, const wch
         // Debug mode: a normal window, scaled down so it's easy to look at.
         RECT wr{0, 0, w / 2, h / 2};
         AdjustWindowRectEx(&wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
-        wnd = CreateWindowExW(0, className, L"LiteWall (debug window)",
+        wnd = CreateWindowExW(0, className, L"Mesa (debug window)",
                               WS_OVERLAPPEDWINDOW | WS_VISIBLE, r.left + 40, r.top + 40,
                               wr.right - wr.left, wr.bottom - wr.top, nullptr, nullptr, inst,
                               nullptr);
@@ -139,7 +139,7 @@ HWND DesktopHost::CreateWallpaperWindow(const RECT& r, HINSTANCE inst, const wch
     if (layered) ex |= WS_EX_LAYERED;
     // Create as a popup first, then re-parent: creating directly as a child of
     // another process' window is less reliable across shell versions.
-    wnd = CreateWindowExW(ex, className, L"LiteWall", WS_POPUP, 0, 0, w, h, nullptr, nullptr,
+    wnd = CreateWindowExW(ex, className, L"Mesa", WS_POPUP, 0, 0, w, h, nullptr, nullptr,
                           inst, nullptr);
     if (!wnd) return nullptr;
     if (layered) {
@@ -213,4 +213,4 @@ void RestoreOriginalWallpaper() {
     SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, g_originalWallpaper, SPIF_SENDCHANGE);
 }
 
-}  // namespace lw
+}  // namespace mesa

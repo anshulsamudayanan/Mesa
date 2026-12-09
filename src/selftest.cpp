@@ -1,4 +1,4 @@
-// LiteWall - headless self test (--selftest <dir>): compiles and renders every
+// Mesa - headless self test (--selftest <dir>): compiles and renders every
 // built-in shader offscreen (and optionally a video), writes BMPs + a report.
 // Used by CI on GitHub's Windows runners; also handy for checking a new shader.
 #include "selftest.h"
@@ -6,7 +6,7 @@
 #include "builtin_shaders.h"
 #include "renderer.h"
 #include "shaders.h"
-#ifdef LITEWALL_VIDEO
+#ifdef MESA_VIDEO
 #include "video.h"
 #endif
 
@@ -14,7 +14,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace lw {
+namespace mesa {
 
 namespace {
 
@@ -150,7 +150,7 @@ int RunSelfTest(const std::wstring& outDir, const std::wstring& videoPath) {
         rep.Line("%s glsl compatibility %s", ok ? "PASS" : "FAIL", err.c_str());
     }
 
-#ifdef LITEWALL_VIDEO
+#ifdef MESA_VIDEO
     if (!videoPath.empty()) {
         VideoSource video;
         std::string err;
@@ -197,4 +197,4 @@ int RunSelfTest(const std::wstring& outDir, const std::wstring& videoPath) {
     return failures ? 2 : 0;
 }
 
-}  // namespace lw
+}  // namespace mesa

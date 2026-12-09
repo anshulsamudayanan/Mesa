@@ -1,4 +1,4 @@
-// LiteWall - lightweight animated wallpaper for Windows 10/11.
+// Mesa - lightweight animated wallpaper for Windows 10/11.
 //
 // Command line (all optional):
 //   --window            render into a normal window instead of the desktop (debug)
@@ -14,6 +14,7 @@
 //   --watchdog PID      internal: helper that restores the wallpaper if PID dies
 #include "app.h"
 #include "desktop.h"
+#include "migration.h"
 #include "selftest.h"
 
 #include <shellapi.h>
@@ -21,10 +22,10 @@
 
 namespace {
 
-constexpr wchar_t kMutexName[] = L"Local\\LiteWall.SingleInstance";
+constexpr wchar_t kMutexName[] = L"Local\\MesaWallpaper_SingleInstance";
 
 std::wstring CleanExitEventName(DWORD pid) {
-    return L"Local\\LiteWall.CleanExit." + std::to_wstring(pid);
+    return L"Local\\MesaWallpaper_CleanExit." + std::to_wstring(pid);
 }
 
 // Watchdog mode: wait (0% CPU) for the main process to end. If it ended
@@ -38,7 +39,7 @@ int RunWatchdog(DWORD pid) {
     DWORD r = WaitForMultipleObjects(clean ? 2 : 1, handles, FALSE, INFINITE);
     if (r == WAIT_OBJECT_0 && (!clean || WaitForSingleObject(clean, 0) != WAIT_OBJECT_0)) {
         Sleep(300);   // let the system finish tearing down the dead windows
-        lw::RestoreOriginalWallpaper();
+        mesa::RestoreOriginalWallpaper();
     }
     if (clean) CloseHandle(clean);
     CloseHandle(proc);
@@ -64,7 +65,7 @@ HANDLE StartWatchdog() {
 
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS*) {
     // Best effort; the watchdog covers cases where this can't run.
-    lw::RestoreOriginalWallpaper();
+    mesa::RestoreOriginalWallpaper();
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -85,7 +86,7 @@ void EnableEfficiencyMode() {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    lw::Options opt;
+    mesa::Options opt;
     std::wstring selftestDir;
     for (int i = 1; argv && i < argc; ++i) {
         const wchar_t* a = argv[i];
@@ -123,7 +124,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
 
     if (!selftestDir.empty()) {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        int rc = lw::RunSelfTest(selftestDir, opt.videoOverride);
+        int rc = mesa::RunSelfTest(selftestDir, opt.videoOverride);
         if (SUCCEEDED(hr)) CoUninitialize();
         return rc;
     }
@@ -137,7 +138,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     SetUnhandledExceptionFilter(CrashFilter);
 
-    lw::Settings s;
+    // TEMPORARY (remove in a later version): carry settings and autostart
+    // over from the app's previous name. Must run before Settings::Load.
+    mesa::MigrateFromOldName();
+
+    mesa::Settings s;
     s.Load();
     if (s.ecoQos) EnableEfficiencyMode();
     HANDLE clean = nullptr, watchdog = nullptr;
@@ -146,7 +151,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         watchdog = StartWatchdog();
     }
 
-    lw::App app;
+    mesa::App app;
     int rc = app.Run(inst, opt);
 
     if (clean) { SetEvent(clean); CloseHandle(clean); }

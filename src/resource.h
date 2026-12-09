@@ -1,3 +1,3 @@
 #pragma once
 
-#define IDI_LITEWALL 101
+#define IDI_MESA 101

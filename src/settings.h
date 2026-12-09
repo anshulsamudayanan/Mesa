@@ -1,4 +1,4 @@
-// LiteWall - persistent settings (%APPDATA%\LiteWall\settings.ini) and autostart.
+// Mesa - persistent settings (%APPDATA%\Mesa\settings.ini) and autostart.
 #pragma once
 
 #include "common.h"
@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace lw {
+namespace mesa {
 
 enum class SourceType { Builtin, ShaderFile, Video };
 
@@ -44,4 +44,4 @@ struct Settings {
 bool IsAutostartEnabled();
 bool SetAutostart(bool enable);
 
-}  // namespace lw
+}  // namespace mesa

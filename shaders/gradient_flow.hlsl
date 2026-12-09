@@ -1,7 +1,7 @@
 // name: Gradient Flow
 // Soft, slowly drifting color gradient (cheap domain-warped sines).
 //
-// Available from the LiteWall prelude:
+// Available from the Mesa prelude:
 //   float  iTime        seconds since the wallpaper started (pauses with it)
 //   float2 iResolution  render target size in pixels
 //   float2 iOffset      top-left of this monitor on the virtual desktop

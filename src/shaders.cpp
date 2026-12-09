@@ -3,15 +3,15 @@
 #include <d3dcompiler.h>
 #include <cstdio>
 
-namespace lw {
+namespace mesa {
 
 namespace {
 
 // Bump when the prelude/epilogue or compile flags change, to invalidate caches.
-constexpr char kCacheTag[] = "litewall-shader-v2";
+constexpr char kCacheTag[] = "mesa-shader-v1";
 
 const char kHlslPrelude[] = R"(
-cbuffer LiteWallConstants : register(b0)
+cbuffer MesaConstants : register(b0)
 {
     float  iTime;        // seconds, stops while paused
     float  iTimeDelta;   // seconds since last frame
@@ -24,7 +24,7 @@ cbuffer LiteWallConstants : register(b0)
 )";
 
 const char kHlslEpilogue[] = R"(
-float4 litewall_ps_main(float4 pos : SV_Position) : SV_Target
+float4 mesa_ps_main(float4 pos : SV_Position) : SV_Target
 {
     float2 fragCoord = float2(pos.x, iResolution.y - pos.y);
     return float4(saturate(mainImage(fragCoord).rgb), 1.0);
@@ -33,7 +33,7 @@ float4 litewall_ps_main(float4 pos : SV_Position) : SV_Target
 
 // Best-effort Shadertoy-style GLSL compatibility layer (see README for limits).
 const char kGlslPrelude[] = R"(
-cbuffer LiteWallConstants : register(b0)
+cbuffer MesaConstants : register(b0)
 {
     float  iTime;
     float  iTimeDelta;
@@ -69,7 +69,7 @@ cbuffer LiteWallConstants : register(b0)
 )";
 
 const char kGlslEpilogue[] = R"(
-float4 litewall_ps_main(float4 pos : SV_Position) : SV_Target
+float4 mesa_ps_main(float4 pos : SV_Position) : SV_Target
 {
     float2 fragCoord = float2(pos.x, lw_Resolution.y - pos.y);
     float4 fragColor = float4(0.0, 0.0, 0.0, 1.0);
@@ -242,4 +242,4 @@ bool ReadTextFile(const std::wstring& path, std::string& out) {
     return true;
 }
 
-}  // namespace lw
+}  // namespace mesa

@@ -1,4 +1,4 @@
-// LiteWall - Direct3D 11 renderer: one device, one swap chain per monitor window.
+// Mesa - Direct3D 11 renderer: one device, one swap chain per monitor window.
 #pragma once
 
 #include "common.h"
@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace lw {
+namespace mesa {
 
 struct RenderTarget {
     HWND wnd = nullptr;
@@ -84,4 +84,4 @@ private:
     wchar_t adapterName_[128] = {};
 };
 
-}  // namespace lw
+}  // namespace mesa

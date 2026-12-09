@@ -5,7 +5,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 
-namespace lw {
+namespace mesa {
 
 namespace {
 
@@ -35,7 +35,7 @@ bool Tray::Create(HWND owner, HINSTANCE inst) {
     inst_ = inst;
     if (!icon_) {
         // Load at the small-icon size for the current DPI so it isn't blurry.
-        icon_ = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(IDI_LITEWALL), IMAGE_ICON,
+        icon_ = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(IDI_MESA), IMAGE_ICON,
                                               GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
     }
     NOTIFYICONDATAW nid;
@@ -43,7 +43,7 @@ bool Tray::Create(HWND owner, HINSTANCE inst) {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     nid.uCallbackMessage = WM_APP_TRAY;
     nid.hIcon = icon_;
-    wcsncpy_s(nid.szTip, tooltip_.empty() ? L"LiteWall" : tooltip_.c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szTip, tooltip_.empty() ? L"Mesa" : tooltip_.c_str(), _TRUNCATE);
     added_ = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
     if (added_) {
         nid.uVersion = NOTIFYICON_VERSION_4;
@@ -181,4 +181,4 @@ std::wstring BrowseForFile(HWND owner, FileKind kind) {
     return GetOpenFileNameW(&ofn) ? std::wstring(file) : std::wstring();
 }
 
-}  // namespace lw
+}  // namespace mesa

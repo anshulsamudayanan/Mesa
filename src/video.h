@@ -1,4 +1,4 @@
-// LiteWall - looping video playback through Media Foundation.
+// Mesa - looping video playback through Media Foundation.
 //
 // The source reader decodes on the GPU (DXVA via a DXGI device manager bound
 // to our D3D11 device), and frames stay on the GPU: each decoded NV12 texture
@@ -20,7 +20,7 @@ struct IMFSourceReader;
 struct IMFDXGIDeviceManager;
 struct IMFSample;
 
-namespace lw {
+namespace mesa {
 
 class VideoSource {
 public:
@@ -90,4 +90,4 @@ private:
     std::string error_;
 };
 
-}  // namespace lw
+}  // namespace mesa

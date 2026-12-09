@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Configure
-        run: cmake -S . -B build -A x64 -DLITEWALL_WARNINGS_AS_ERRORS=ON
+        run: cmake -S . -B build -A x64 -DMESA_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build build --config Release
@@ -25,8 +25,8 @@ jobs:
       - name: Show executable info
         shell: pwsh
         run: |
-          $exe = Get-Item build/Release/LiteWall.exe
-          "LiteWall.exe: {0:N0} bytes" -f $exe.Length
+          $exe = Get-Item build/Release/Mesa.exe
+          "Mesa.exe: {0:N0} bytes" -f $exe.Length
 
       - name: Self test (render every built-in shader offscreen, decode test video)
         shell: pwsh
@@ -34,8 +34,8 @@ jobs:
           New-Item -ItemType Directory -Force test-results | Out-Null
           $testArgs = @('--selftest', "$PWD\test-results")
           if (Test-Path tests/media/test.mp4) { $testArgs += @('--video', "$PWD\tests\media\test.mp4") }
-          # LiteWall is a GUI-subsystem exe, so wait for it explicitly.
-          $p = Start-Process build/Release/LiteWall.exe -ArgumentList $testArgs -Wait -PassThru
+          # Mesa is a GUI-subsystem exe, so wait for it explicitly.
+          $p = Start-Process build/Release/Mesa.exe -ArgumentList $testArgs -Wait -PassThru
           Get-Content test-results/selftest.txt
           if ($p.ExitCode -ne 0) { throw "self test failed with exit code $($p.ExitCode)" }
           # The test clip is 320x180 (coded as 320x192): padding rows must be cropped.
@@ -45,7 +45,7 @@ jobs:
         shell: pwsh
         run: |
           $out = "$PWD\test-results\hevc"
-          $p = Start-Process build/Release/LiteWall.exe -Wait -PassThru -ArgumentList @('--selftest', $out, '--video', "$PWD\tests\media\test_hevc10.mp4")
+          $p = Start-Process build/Release/Mesa.exe -Wait -PassThru -ArgumentList @('--selftest', $out, '--video', "$PWD\tests\media\test_hevc10.mp4")
           $text = Get-Content "$out\selftest.txt" -Raw
           $text
           $decoded = $text -match 'PASS video decode'
@@ -89,9 +89,9 @@ jobs:
             $bmp.Dispose()
             return @([int]($r / $n), [int]($g / $n), [int]($b / $n))
           }
-          function Run-LiteWall($name, $secs, $extra, [scriptblock]$during) {
+          function Run-Mesa($name, $secs, $extra, [scriptblock]$during) {
             $a = @('--exit-after', "$secs", '--report', "$PWD\test-results\report-$name.txt") + $extra
-            $p = Start-Process build/Release/LiteWall.exe -PassThru -ArgumentList $a
+            $p = Start-Process build/Release/Mesa.exe -PassThru -ArgumentList $a
             & $during $p | Out-Host
             $p.WaitForExit(90000) | Out-Null
             Start-Sleep -Seconds 2
@@ -110,7 +110,7 @@ jobs:
           $before = Strip-Color "$PWD\test-results\desktop-before.png"
 
           # 1) Default: shader behind the icons. Also the CPU/RAM measurement run.
-          $r = Run-LiteWall 'default' 20 @() {
+          $r = Run-Mesa 'default' 20 @() {
             param($p)
             Start-Sleep -Seconds 5
             Save-Screen "$PWD\test-results\desktop-default.png"
@@ -125,7 +125,7 @@ jobs:
           if ([int]$r.frames_presented -lt 500) { $failures += "too few frames: $($r.frames_presented)" }
 
           # 2) Pause: a maximized window covering the monitor must stop rendering.
-          $r = Run-LiteWall 'pause-maximized' 18 @() {
+          $r = Run-Mesa 'pause-maximized' 18 @() {
             param($p)
             Start-Sleep -Seconds 4
             $np = Start-Process notepad.exe -PassThru -WindowStyle Maximized
@@ -139,7 +139,7 @@ jobs:
           if ([int]$r.frames_presented -lt 150) { $failures += "did not resume after the window closed: $($r.frames_presented) frames" }
 
           # 3) Video wallpaper on the desktop (hardware path unavailable on the GPU-less runner -> software fallback).
-          $r = Run-LiteWall 'video' 10 @('--video', "$PWD\tests\media\test.mp4") {
+          $r = Run-Mesa 'video' 10 @('--video', "$PWD\tests\media\test.mp4") {
             param($p)
             Start-Sleep -Seconds 5
             Save-Screen "$PWD\test-results\desktop-video.png"
@@ -147,7 +147,7 @@ jobs:
           if ([int]$r.source_error -ne 0) { $failures += 'video source failed on the desktop' }
 
           # 4) Diagnostic only: bit-blt presentation (known not to composite on 24H2).
-          $null = Run-LiteWall 'bitblt' 6 @('--swap', 'bitblt') { param($p) Start-Sleep -Seconds 4; Save-Screen "$PWD\test-results\desktop-bitblt.png" }
+          $null = Run-Mesa 'bitblt' 6 @('--swap', 'bitblt') { param($p) Start-Sleep -Seconds 4; Save-Screen "$PWD\test-results\desktop-bitblt.png" }
 
           # 5) Tray flyout: opened at 5 s, closed at 11 s (--flyout-test). Checks
           #    time to first frame, memory while open and after closing. The
@@ -156,13 +156,13 @@ jobs:
           if (-not (Test-Path $pers)) { New-Item -Path $pers -Force | Out-Null }
           $origTheme = (Get-ItemProperty -Path $pers -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme
           Set-ItemProperty -Path $pers -Name AppsUseLightTheme -Value 0 -Type DWord
-          $r = Run-LiteWall 'flyout' 19 @('--flyout-test') { param($p) Start-Sleep -Seconds 8; Save-Screen "$PWD\test-results\flyout-dark.png" }
+          $r = Run-Mesa 'flyout' 19 @('--flyout-test') { param($p) Start-Sleep -Seconds 8; Save-Screen "$PWD\test-results\flyout-dark.png" }
           $lat = [double]$r.flyout_open_latency_ms
           if ($lat -le 0 -or $lat -ge 100) { $failures += "flyout first frame took $lat ms" }
           if ([double]$r.flyout_mem_open_mb -ge 40) { $failures += "flyout open: $($r.flyout_mem_open_mb) MB" }
           if ([double]$r.flyout_mem_after_mb - [double]$r.flyout_mem_before_mb -gt 3) { $failures += "memory not released after closing the flyout" }
           Set-ItemProperty -Path $pers -Name AppsUseLightTheme -Value 1 -Type DWord
-          $null = Run-LiteWall 'flyout-light' 12 @('--flyout-test') { param($p) Start-Sleep -Seconds 8; Save-Screen "$PWD\test-results\flyout-light.png" }
+          $null = Run-Mesa 'flyout-light' 12 @('--flyout-test') { param($p) Start-Sleep -Seconds 8; Save-Screen "$PWD\test-results\flyout-light.png" }
           if ($null -ne $origTheme) { Set-ItemProperty -Path $pers -Name AppsUseLightTheme -Value $origTheme -Type DWord }
 
           Save-Screen "$PWD\test-results\desktop-after-exit.png"
@@ -172,8 +172,8 @@ jobs:
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
-          name: LiteWall-windows-x64
-          path: build/Release/LiteWall.exe
+          name: Mesa-windows-x64
+          path: build/Release/Mesa.exe
           if-no-files-found: error
 
       - name: Upload test results
@@ -195,7 +195,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j
-          ls -la build/LiteWall.exe
+          ls -la build/Mesa.exe
 
   release:
     name: GitHub Release
@@ -207,10 +207,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: LiteWall-windows-x64
+          name: Mesa-windows-x64
           path: dist
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/LiteWall.exe
+          files: dist/Mesa.exe
           generate_release_notes: true

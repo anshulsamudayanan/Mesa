@@ -1,4 +1,4 @@
-# Cross-compile toolchain for building LiteWall on Linux/macOS with MinGW-w64.
+# Cross-compile toolchain for building Mesa on Linux/macOS with MinGW-w64.
 #   cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)

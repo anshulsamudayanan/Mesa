@@ -4,7 +4,7 @@
 #include <shellapi.h>
 #include <wtsapi32.h>
 
-namespace lw {
+namespace mesa {
 
 namespace {
 
@@ -27,7 +27,7 @@ bool IsShellWindow(HWND w) {
     wchar_t cls[64];
     if (!GetClassNameW(w, cls, 64)) return false;
     return !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") ||
-           !wcscmp(cls, L"Shell_SecondaryTrayWnd") || !wcscmp(cls, L"LiteWallWallpaper");
+           !wcscmp(cls, L"Shell_SecondaryTrayWnd") || !wcscmp(cls, L"MesaWallpaper_Wallpaper");
 }
 
 bool Contains(const RECT& outer, const RECT& inner, LONG tolerance) {
@@ -198,4 +198,4 @@ void PauseMonitor::ComputeOcclusion(std::vector<RenderTarget>& targets, bool che
     EnumWindows(ScanWindow, reinterpret_cast<LPARAM>(&s));
 }
 
-}  // namespace lw
+}  // namespace mesa

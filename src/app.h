@@ -1,4 +1,4 @@
-// LiteWall - application core: message loop, frame pacing, wallpaper windows.
+// Mesa - application core: message loop, frame pacing, wallpaper windows.
 #pragma once
 
 #include "common.h"
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace lw {
+namespace mesa {
 
 struct Options {
     bool windowed = false;          // --window: render into a normal window (debug)
@@ -128,4 +128,4 @@ private:
     double testMark_ = 0.0, testMarkCpu_ = 0.0;
 };
 
-}  // namespace lw
+}  // namespace mesa
