@@ -18,6 +18,7 @@ struct FrameConstants {  // matches LiteWallConstants (b0)
 struct VideoConstants {  // matches VideoConstants (b1)
     float uvRect[4];
     float yuv[3][4];
+    float uvLimit[4];
 };
 
 bool IsDeviceLost(HRESULT hr) {
@@ -272,10 +273,12 @@ bool Renderer::DrawVideo(RenderTarget& t, const VideoFrameView& v, VideoFit fit)
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ctx_->Map(videoCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
         VideoConstants vc{};
-        vc.uvRect[0] = sx;
-        vc.uvRect[1] = sy;
-        vc.uvRect[2] = 0.5f - 0.5f * sx;
-        vc.uvRect[3] = 0.5f - 0.5f * sy;
+        vc.uvRect[0] = sx * v.uvMax[0];
+        vc.uvRect[1] = sy * v.uvMax[1];
+        vc.uvRect[2] = (0.5f - 0.5f * sx) * v.uvMax[0];
+        vc.uvRect[3] = (0.5f - 0.5f * sy) * v.uvMax[1];
+        vc.uvLimit[0] = v.uvMax[0];
+        vc.uvLimit[1] = v.uvMax[1];
         memcpy(vc.yuv, v.yuvRows, sizeof(vc.yuv));
         memcpy(m.pData, &vc, sizeof(vc));
         ctx_->Unmap(videoCB_.Get(), 0);

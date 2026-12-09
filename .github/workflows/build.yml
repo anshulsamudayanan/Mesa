@@ -65,32 +65,79 @@ jobs:
             $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
             $g.Dispose(); $bmp.Dispose()
           }
-          Save-Screen "$PWD\test-results\desktop-before.png"
-          # Default first (also the measurement run), then attach variants for diagnostics.
-          $variants = [ordered]@{
-            'default'          = @()
-            'flip'             = @('--swap', 'flip')
-            'nolayered-flip'   = @('--no-layered', '--swap', 'flip')
-            'nolayered-bitblt' = @('--no-layered', '--swap', 'bitblt')
+          function Strip-Color($path) {
+            # Average colour of a thin strip at the left edge of the desktop
+            # (the runner's console window covers the middle of the screen).
+            $bmp = [System.Drawing.Bitmap]::FromFile($path)
+            $r = 0; $g = 0; $b = 0; $n = 0
+            for ($y = 120; $y -lt 520; $y += 4) { for ($x = 2; $x -lt 22; $x += 2) {
+              $c = $bmp.GetPixel($x, $y); $r += $c.R; $g += $c.G; $b += $c.B; $n++ } }
+            $bmp.Dispose()
+            return @([int]($r / $n), [int]($g / $n), [int]($b / $n))
           }
-          foreach ($name in $variants.Keys) {
-            $secs = if ($name -eq 'default') { 20 } else { 7 }
-            $a = @('--exit-after', "$secs", '--report', "$PWD\test-results\report-$name.txt") + $variants[$name]
+          function Run-LiteWall($name, $secs, $extra, [scriptblock]$during) {
+            $a = @('--exit-after', "$secs", '--report', "$PWD\test-results\report-$name.txt") + $extra
             $p = Start-Process build/Release/LiteWall.exe -PassThru -ArgumentList $a
-            Start-Sleep -Seconds 4
-            Save-Screen "$PWD\test-results\desktop-$name.png"
-            if ($name -eq 'default') {
-              Start-Sleep -Seconds 6
-              $p.Refresh()
-              "Private memory: {0:N1} MB, working set: {1:N1} MB" -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB)
-            }
-            $p.WaitForExit(60000) | Out-Null
+            & $during $p | Out-Host
+            $p.WaitForExit(90000) | Out-Null
             Start-Sleep -Seconds 2
-            "===== $name ====="
-            if (Test-Path "test-results/report-$name.txt") { Get-Content "test-results/report-$name.txt" }
-            else { Write-Warning "no report written for $name" }
+            Write-Host "===== $name ====="
+            $kv = @{}
+            if (Test-Path "test-results/report-$name.txt") {
+              foreach ($line in Get-Content "test-results/report-$name.txt") {
+                Write-Host $line
+                if ($line -match '^(\w+)=(.*)$' -and -not $kv.ContainsKey($matches[1])) { $kv[$matches[1]] = $matches[2].Trim() }
+              }
+            } else { Write-Host "no report written" }
+            return $kv
           }
+          $failures = @()
+          Save-Screen "$PWD\test-results\desktop-before.png"
+          $before = Strip-Color "$PWD\test-results\desktop-before.png"
+
+          # 1) Default: shader behind the icons. Also the CPU/RAM measurement run.
+          $r = Run-LiteWall 'default' 20 @() {
+            param($p)
+            Start-Sleep -Seconds 5
+            Save-Screen "$PWD\test-results\desktop-default.png"
+            Start-Sleep -Seconds 5
+            $p.Refresh()
+            "Private memory: {0:N1} MB, working set: {1:N1} MB" -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB)
+          }
+          $running = Strip-Color "$PWD\test-results\desktop-default.png"
+          $diff = [math]::Abs($running[0] - $before[0]) + [math]::Abs($running[1] - $before[1]) + [math]::Abs($running[2] - $before[2])
+          "Desktop strip colour before=$before running=$running diff=$diff"
+          if ($diff -lt 12) { $failures += 'wallpaper not visible behind the icons' }
+          if ([int]$r.frames_presented -lt 500) { $failures += "too few frames: $($r.frames_presented)" }
+
+          # 2) Pause: a maximized window covering the monitor must stop rendering.
+          $r = Run-LiteWall 'pause-maximized' 18 @() {
+            param($p)
+            Start-Sleep -Seconds 4
+            $np = Start-Process notepad.exe -PassThru -WindowStyle Maximized
+            Start-Sleep -Seconds 8
+            Save-Screen "$PWD\test-results\desktop-maximized.png"
+            Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+            Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+          # 18 s at 30 fps would be ~540 frames; ~8 s covered should save ~240.
+          if ([int]$r.frames_presented -gt 420) { $failures += "did not pause under a maximized window: $($r.frames_presented) frames" }
+          if ([int]$r.frames_presented -lt 150) { $failures += "did not resume after the window closed: $($r.frames_presented) frames" }
+
+          # 3) Video wallpaper on the desktop (hardware path unavailable on the GPU-less runner -> software fallback).
+          $r = Run-LiteWall 'video' 10 @('--video', "$PWD\tests\media\test.mp4") {
+            param($p)
+            Start-Sleep -Seconds 5
+            Save-Screen "$PWD\test-results\desktop-video.png"
+          }
+          if ([int]$r.source_error -ne 0) { $failures += 'video source failed on the desktop' }
+
+          # 4) Diagnostic only: bit-blt presentation (known not to composite on 24H2).
+          $null = Run-LiteWall 'bitblt' 6 @('--swap', 'bitblt') { param($p) Start-Sleep -Seconds 4; Save-Screen "$PWD\test-results\desktop-bitblt.png" }
+
           Save-Screen "$PWD\test-results\desktop-after-exit.png"
+          if ($failures.Count) { $failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }; exit 1 }
+          "Desktop tests passed"
 
       - name: Upload executable
         uses: actions/upload-artifact@v4

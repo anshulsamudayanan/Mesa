@@ -42,8 +42,9 @@ public:
     HWND CreateWallpaperWindow(const RECT& screenRect, HINSTANCE inst, const wchar_t* className);
     // Re-positions an existing wallpaper window and fixes its Z-order.
     void Place(HWND wnd, const RECT& screenRect) const;
-    // Bit-blt swap chains are required for layered windows (24H2 mode).
-    bool RequiresBitBltSwapChain() const { return mode_ == HostMode::Progman24H2 && layered_; }
+    // Note: flip-model swap chains are used in every mode. Verified on the
+    // 24H2 shell (Windows Server 2025 CI): bit-blt presents into the layered
+    // child are never composited, flip-model presents are.
 
     // Diagnostics: the parent's child windows in Z-order (top first), for the run report.
     std::string DescribeTree() const;

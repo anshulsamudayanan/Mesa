@@ -8,7 +8,7 @@ namespace lw {
 namespace {
 
 // Bump when the prelude/epilogue or compile flags change, to invalidate caches.
-constexpr char kCacheTag[] = "litewall-shader-v1";
+constexpr char kCacheTag[] = "litewall-shader-v2";
 
 const char kHlslPrelude[] = R"(
 cbuffer LiteWallConstants : register(b0)
@@ -171,17 +171,18 @@ cbuffer VideoConstants : register(b1)
     float4 yuvRow0;   // limited/full-range YUV -> RGB matrix rows (w = offset)
     float4 yuvRow1;
     float4 yuvRow2;
+    float4 uvLimit;   // xy = largest valid uv (decoder textures may be padded)
 };
 float4 ps_nv12(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
-    if (any(uv < 0.0) || any(uv > 1.0)) return float4(0.0, 0.0, 0.0, 1.0);
+    if (any(uv < 0.0) || any(uv > uvLimit.xy)) return float4(0.0, 0.0, 0.0, 1.0);
     float3 yuv = float3(texY.Sample(samp, uv), texUV.Sample(samp, uv));
     float4 v = float4(yuv, 1.0);
     return float4(saturate(float3(dot(yuvRow0, v), dot(yuvRow1, v), dot(yuvRow2, v))), 1.0);
 }
 float4 ps_rgb(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
-    if (any(uv < 0.0) || any(uv > 1.0)) return float4(0.0, 0.0, 0.0, 1.0);
+    if (any(uv < 0.0) || any(uv > uvLimit.xy)) return float4(0.0, 0.0, 0.0, 1.0);
     return float4(texRGB.Sample(samp, uv).rgb, 1.0);
 }
 )";

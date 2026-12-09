@@ -1,0 +1,380 @@
+#include "video.h"
+
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+
+#include <vector>
+
+namespace lw {
+
+namespace {
+
+// --- Media Foundation, loaded on demand ---------------------------------------
+using MFStartupFn = HRESULT(WINAPI*)(ULONG, DWORD);
+using MFShutdownFn = HRESULT(WINAPI*)();
+using MFCreateAttributesFn = HRESULT(WINAPI*)(IMFAttributes**, UINT32);
+using MFCreateMediaTypeFn = HRESULT(WINAPI*)(IMFMediaType**);
+using MFCreateDXGIDeviceManagerFn = HRESULT(WINAPI*)(UINT*, IMFDXGIDeviceManager**);
+using MFCreateSourceReaderFromURLFn = HRESULT(WINAPI*)(LPCWSTR, IMFAttributes*, IMFSourceReader**);
+
+struct MfApi {
+    HMODULE plat = nullptr, rw = nullptr;
+    MFStartupFn Startup = nullptr;
+    MFShutdownFn Shutdown = nullptr;
+    MFCreateAttributesFn CreateAttributes = nullptr;
+    MFCreateMediaTypeFn CreateMediaType = nullptr;
+    MFCreateDXGIDeviceManagerFn CreateDXGIDeviceManager = nullptr;
+    MFCreateSourceReaderFromURLFn CreateSourceReaderFromURL = nullptr;
+    bool started = false;
+} g_mf;
+
+template <class T>
+T Proc(HMODULE m, const char* name) {
+    return reinterpret_cast<T>(reinterpret_cast<void*>(GetProcAddress(m, name)));
+}
+
+bool MfStart() {
+    if (g_mf.started) return true;
+    if (!g_mf.plat) {
+        // The DLLs stay loaded once used: unloading mfplat while its work
+        // queues wind down is unsafe, and the code pages are shared anyway.
+        g_mf.plat = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        g_mf.rw = LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!g_mf.plat || !g_mf.rw) return false;
+        g_mf.Startup = Proc<MFStartupFn>(g_mf.plat, "MFStartup");
+        g_mf.Shutdown = Proc<MFShutdownFn>(g_mf.plat, "MFShutdown");
+        g_mf.CreateAttributes = Proc<MFCreateAttributesFn>(g_mf.plat, "MFCreateAttributes");
+        g_mf.CreateMediaType = Proc<MFCreateMediaTypeFn>(g_mf.plat, "MFCreateMediaType");
+        g_mf.CreateDXGIDeviceManager = Proc<MFCreateDXGIDeviceManagerFn>(g_mf.plat, "MFCreateDXGIDeviceManager");
+        g_mf.CreateSourceReaderFromURL = Proc<MFCreateSourceReaderFromURLFn>(g_mf.rw, "MFCreateSourceReaderFromURL");
+    }
+    if (!g_mf.Startup || !g_mf.Shutdown || !g_mf.CreateAttributes || !g_mf.CreateMediaType ||
+        !g_mf.CreateDXGIDeviceManager || !g_mf.CreateSourceReaderFromURL) {
+        return false;
+    }
+    g_mf.started = SUCCEEDED(g_mf.Startup(MF_VERSION, MFSTARTUP_LITE));   // no sockets needed
+    return g_mf.started;
+}
+
+void MfStop() {
+    if (g_mf.started) { g_mf.Shutdown(); g_mf.started = false; }
+}
+
+template <class T>
+void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
+
+std::string HrText(const char* what, HRESULT hr) {
+    char buf[160];
+    snprintf(buf, sizeof(buf), "%s (0x%08lX)", what, static_cast<unsigned long>(hr));
+    return buf;
+}
+
+}  // namespace
+
+bool VideoSource::Open(const std::wstring& path, ID3D11Device* device, std::string* error) {
+    Close();
+    if (!device) { if (error) *error = "No Direct3D device."; return false; }
+    if (!MfStart()) { if (error) *error = "Media Foundation is not available on this system."; return false; }
+    mfStarted_ = true;
+    device_ = ComPtr<ID3D11Device>();
+    device->AddRef();
+    *device_.Put() = device;
+    device_->GetImmediateContext(ctx_.Put());
+
+    // Hardware first; software decoding as a fallback (e.g. WARP / no DXVA).
+    std::string err;
+    bool ok = OpenReader(path, true, &err);
+    if (!ok) {
+        Log(L"Hardware video path failed: %hs - trying software", err.c_str());
+        ok = OpenReader(path, false, &err);
+    }
+    if (!ok) {
+        if (error) *error = err;
+        Close();
+        return false;
+    }
+    return true;
+}
+
+bool VideoSource::OpenReader(const std::wstring& path, bool hardware, std::string* error) {
+    SafeRelease(reader_);
+    SafeRelease(manager_);
+    frameTex_.Reset(); srv0_.Reset(); srv1_.Reset();
+    haveFrame_ = false;
+    hardware_ = hardware;
+
+    ComPtr<IMFAttributes> attr;
+    HRESULT hr = g_mf.CreateAttributes(attr.Put(), 4);
+    if (FAILED(hr)) { *error = HrText("MFCreateAttributes failed", hr); return false; }
+    attr->SetUINT32(MF_LOW_LATENCY, TRUE);   // fewer queued frames -> less memory
+    if (hardware) {
+        UINT token = 0;
+        hr = g_mf.CreateDXGIDeviceManager(&token, &manager_);
+        if (SUCCEEDED(hr)) hr = manager_->ResetDevice(device_.Get(), token);
+        if (FAILED(hr)) { *error = HrText("DXGI device manager failed", hr); return false; }
+        attr->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager_);
+        attr->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        // Lets MF insert a GPU video processor if the decoder can't output our format.
+        attr->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+    } else {
+        attr->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+    }
+
+    hr = g_mf.CreateSourceReaderFromURL(path.c_str(), attr.Get(), &reader_);
+    if (FAILED(hr)) {
+        *error = hr == MF_E_UNSUPPORTED_BYTESTREAM_TYPE || hr == MF_E_TOPO_CODEC_NOT_FOUND
+                     ? HrText("Unsupported video format (for WebM/VP9 install 'VP9 Video Extensions')", hr)
+                     : HrText("Cannot open video file", hr);
+        return false;
+    }
+    // Video only: never decode audio.
+    reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
+
+    if (!ConfigureOutput()) { *error = "No usable video output format."; return false; }
+
+    // Duration (for the selftest / UI only; looping uses actual timestamps).
+    PROPVARIANT var;
+    PropVariantInit(&var);
+    if (SUCCEEDED(reader_->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE),
+                                                    MF_PD_DURATION, &var)) && var.vt == VT_UI8) {
+        duration_ = static_cast<double>(var.uhVal.QuadPart) / 1e7;
+    }
+    PropVariantClear(&var);
+
+    // Decode the first frame now so a broken hardware path is detected here.
+    bool eos = false;
+    if (!ReadOne(eos) || !haveFrame_) {
+        *error = error_.empty() ? std::string("Could not decode the first video frame.") : error_;
+        return false;
+    }
+    mediaTime_ = framePts_ > 0 ? framePts_ : 0.0;
+    return true;
+}
+
+bool VideoSource::ConfigureOutput() {
+    // NV12 straight from the decoder is the cheapest path; it needs NV12
+    // shader sampling (Windows 8+ / FL 11 hardware). Otherwise ask for RGB32.
+    UINT support = 0;
+    const bool canSampleNv12 = hardware_ &&
+        SUCCEEDED(device_->CheckFormatSupport(DXGI_FORMAT_NV12, &support)) &&
+        (support & D3D11_FORMAT_SUPPORT_TEXTURE2D) && (support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE);
+    const GUID candidates[2] = {MFVideoFormat_NV12, MFVideoFormat_RGB32};
+    const DWORD stream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+    for (int i = canSampleNv12 ? 0 : 1; i < 2; ++i) {
+        ComPtr<IMFMediaType> type;
+        if (FAILED(g_mf.CreateMediaType(type.Put()))) return false;
+        type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        type->SetGUID(MF_MT_SUBTYPE, candidates[i]);
+        if (SUCCEEDED(reader_->SetCurrentMediaType(stream, nullptr, type.Get()))) {
+            nv12_ = i == 0;
+            ComPtr<IMFMediaType> actual;
+            if (FAILED(reader_->GetCurrentMediaType(stream, actual.Put()))) return false;
+            UINT64 size = 0, rate = 0;
+            actual->GetUINT64(MF_MT_FRAME_SIZE, &size);
+            width_ = static_cast<UINT>(size >> 32);
+            height_ = static_cast<UINT>(size & 0xffffffff);
+            if (SUCCEEDED(actual->GetUINT64(MF_MT_FRAME_RATE, &rate)) && (rate & 0xffffffff)) {
+                fps_ = static_cast<double>(rate >> 32) / static_cast<double>(rate & 0xffffffff);
+                if (fps_ > 0.0) frameDur_ = 1.0 / fps_;
+            }
+            ComputeColorMatrix(MFGetAttributeUINT32(actual.Get(), MF_MT_YUV_MATRIX, 0),
+                               MFGetAttributeUINT32(actual.Get(), MF_MT_VIDEO_NOMINAL_RANGE, 0));
+            return width_ > 0 && height_ > 0;
+        }
+    }
+    return false;
+}
+
+void VideoSource::ComputeColorMatrix(UINT32 matrix, UINT32 range) {
+    // BT.709 for HD unless the stream says otherwise; BT.601 for SD.
+    bool bt709 = matrix == MFVideoTransferMatrix_BT709 || (matrix == 0 && height_ >= 720);
+    if (matrix == MFVideoTransferMatrix_BT601 || matrix == MFVideoTransferMatrix_SMPTE240M) bt709 = false;
+    const bool full = range == MFNominalRange_0_255;
+    const float ys = full ? 1.0f : 255.0f / 219.0f, yo = full ? 0.0f : 16.0f / 255.0f;
+    const float cs = full ? 1.0f : 255.0f / 224.0f, co = 128.0f / 255.0f;
+    const float rCr = bt709 ? 1.5748f : 1.402f;
+    const float gCb = bt709 ? -0.1873f : -0.344136f, gCr = bt709 ? -0.4681f : -0.714136f;
+    const float bCb = bt709 ? 1.8556f : 1.772f;
+    // rgb = M * (Y, Cb, Cr, 1)
+    const float rows[3][4] = {
+        {ys, 0.0f, rCr * cs, -ys * yo - rCr * cs * co},
+        {ys, gCb * cs, gCr * cs, -ys * yo - (gCb + gCr) * cs * co},
+        {ys, bCb * cs, 0.0f, -ys * yo - bCb * cs * co},
+    };
+    memcpy(yuvRows_, rows, sizeof(rows));
+}
+
+bool VideoSource::EnsureFrameTexture(UINT w, UINT h, DXGI_FORMAT fmt) {
+    if (frameTex_ && texW_ == w && texH_ == h && texFmt_ == fmt) return true;
+    frameTex_.Reset(); srv0_.Reset(); srv1_.Reset();
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, frameTex_.Put()))) return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    if (fmt == DXGI_FORMAT_NV12) {
+        sd.Format = DXGI_FORMAT_R8_UNORM;     // luma plane
+        if (FAILED(device_->CreateShaderResourceView(frameTex_.Get(), &sd, srv0_.Put()))) return false;
+        sd.Format = DXGI_FORMAT_R8G8_UNORM;   // interleaved chroma plane
+        if (FAILED(device_->CreateShaderResourceView(frameTex_.Get(), &sd, srv1_.Put()))) return false;
+    } else {
+        sd.Format = fmt;
+        if (FAILED(device_->CreateShaderResourceView(frameTex_.Get(), &sd, srv0_.Put()))) return false;
+    }
+    texW_ = w; texH_ = h; texFmt_ = fmt;
+    return true;
+}
+
+bool VideoSource::UploadSample(IMFSample* sample) {
+    ComPtr<IMFMediaBuffer> buffer;
+    if (FAILED(sample->GetBufferByIndex(0, buffer.Put()))) return false;
+
+    ComPtr<IMFDXGIBuffer> dxgi;
+    if (SUCCEEDED(buffer.As(dxgi))) {
+        // GPU path: copy the decoder's (array) texture slice into our texture.
+        ComPtr<ID3D11Texture2D> src;
+        UINT sub = 0;
+        if (FAILED(dxgi->GetResource(__uuidof(ID3D11Texture2D), src.PutVoid())) ||
+            FAILED(dxgi->GetSubresourceIndex(&sub))) {
+            return false;
+        }
+        D3D11_TEXTURE2D_DESC sd;
+        src->GetDesc(&sd);
+        if (!EnsureFrameTexture(sd.Width, sd.Height, sd.Format)) return false;
+        ctx_->CopySubresourceRegion(frameTex_.Get(), 0, 0, 0, 0, src.Get(), sub, nullptr);
+        return true;
+    }
+
+    // Software path: RGB32 in system memory.
+    if (nv12_) return false;
+    hardware_ = false;
+    if (!EnsureFrameTexture(width_, height_, DXGI_FORMAT_B8G8R8X8_UNORM)) return false;
+    ComPtr<IMF2DBuffer> buf2d;
+    BYTE* scan0 = nullptr;
+    LONG pitch = 0;
+    if (SUCCEEDED(buffer.As(buf2d)) && SUCCEEDED(buf2d->Lock2D(&scan0, &pitch))) {
+        if (pitch > 0) {
+            ctx_->UpdateSubresource(frameTex_.Get(), 0, nullptr, scan0, static_cast<UINT>(pitch), 0);
+        } else {
+            // Bottom-up image: repack rows top-down.
+            std::vector<BYTE> tmp(static_cast<size_t>(width_) * height_ * 4);
+            for (UINT y = 0; y < height_; ++y) {
+                memcpy(&tmp[static_cast<size_t>(y) * width_ * 4], scan0 + static_cast<ptrdiff_t>(y) * pitch, width_ * 4);
+            }
+            ctx_->UpdateSubresource(frameTex_.Get(), 0, nullptr, tmp.data(), width_ * 4, 0);
+        }
+        buf2d->Unlock2D();
+        return true;
+    }
+    BYTE* data = nullptr;
+    DWORD len = 0;
+    if (FAILED(buffer->Lock(&data, nullptr, &len))) return false;
+    bool ok = len >= width_ * height_ * 4;
+    if (ok) ctx_->UpdateSubresource(frameTex_.Get(), 0, nullptr, data, width_ * 4, 0);
+    buffer->Unlock();
+    return ok;
+}
+
+bool VideoSource::ReadOne(bool& endOfStream) {
+    endOfStream = false;
+    for (int guard = 0; guard < 64; ++guard) {
+        DWORD streamIndex = 0, flags = 0;
+        LONGLONG ts = 0;
+        ComPtr<IMFSample> sample;
+        HRESULT hr = reader_->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0,
+                                         &streamIndex, &flags, &ts, sample.Put());
+        if (FAILED(hr)) { error_ = HrText("ReadSample failed", hr); return false; }
+        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+            if (!ConfigureOutput()) { error_ = "Video format changed to an unsupported type."; return false; }
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { endOfStream = true; return true; }
+        if (flags & MF_SOURCE_READERF_ERROR) { error_ = "Video stream error."; return false; }
+        if (!sample) continue;   // stream tick / gap
+        if (!UploadSample(sample.Get())) { error_ = "Could not upload video frame."; return false; }
+        LONGLONG dur = 0;
+        framePts_ = static_cast<double>(ts) / 1e7;
+        const double d = SUCCEEDED(sample->GetSampleDuration(&dur)) && dur > 0 ? static_cast<double>(dur) / 1e7 : frameDur_;
+        lastEnd_ = framePts_ + d;
+        haveFrame_ = true;
+        return true;
+    }
+    error_ = "Video stream produced no frames.";
+    return false;
+}
+
+bool VideoSource::Seek(double seconds) {
+    if (!reader_) return false;
+    PROPVARIANT pos;
+    PropVariantInit(&pos);
+    pos.vt = VT_I8;
+    pos.hVal.QuadPart = static_cast<LONGLONG>(seconds * 1e7);
+    HRESULT hr = reader_->SetCurrentPosition(GUID_NULL, pos);
+    PropVariantClear(&pos);
+    if (FAILED(hr)) return false;
+    mediaTime_ = seconds;
+    framePts_ = -1.0;   // force a decode on the next Advance
+    return true;
+}
+
+VideoSource::Status VideoSource::Advance(double dt) {
+    if (!reader_) return Status::Error;
+    mediaTime_ += dt;
+    Status result = Status::NoChange;
+    // Decode until the current frame covers mediaTime_. Bounded so a stall
+    // (e.g. a huge dt) can't block the UI thread for long; we catch up next tick.
+    for (int i = 0; i < 8; ++i) {
+        if (framePts_ >= 0.0 && mediaTime_ < framePts_ + frameDur_ * 1.01) break;
+        bool eos = false;
+        if (!ReadOne(eos)) return Status::Error;
+        if (eos) {
+            // Seamless loop: rewind and wrap the clock by the real stream length.
+            const double length = lastEnd_ > 0.0 ? lastEnd_ : (duration_ > 0.0 ? duration_ : 1.0);
+            const double t = mediaTime_ - length;
+            if (!Seek(0.0)) { error_ = "Seek for loop failed."; return Status::Error; }
+            mediaTime_ = t > 0.0 && t < length ? t : 0.0;
+            result = Status::Looped;
+            continue;
+        }
+        if (result == Status::NoChange) result = Status::NewFrame;
+    }
+    return result;
+}
+
+bool VideoSource::CurrentFrame(VideoFrameView& v) const {
+    if (!haveFrame_ || !srv0_) return false;
+    v.srv0 = srv0_.Get();
+    v.srv1 = srv1_.Get();
+    v.width = width_;
+    v.height = height_;
+    v.nv12 = texFmt_ == DXGI_FORMAT_NV12;
+    // Decoder surfaces are often padded (e.g. 1088 rows for 1080p): sample only the picture.
+    v.uvMax[0] = texW_ ? static_cast<float>(width_) / static_cast<float>(texW_) : 1.0f;
+    v.uvMax[1] = texH_ ? static_cast<float>(height_) / static_cast<float>(texH_) : 1.0f;
+    memcpy(v.yuvRows, yuvRows_, sizeof(yuvRows_));
+    return true;
+}
+
+void VideoSource::Close() {
+    srv0_.Reset(); srv1_.Reset(); frameTex_.Reset();
+    SafeRelease(reader_);
+    SafeRelease(manager_);
+    ctx_.Reset();
+    device_.Reset();
+    haveFrame_ = false;
+    framePts_ = -1.0;
+    texW_ = texH_ = 0;
+    if (mfStarted_) { MfStop(); mfStarted_ = false; }   // tears down MF work queues / decoder threads
+}
+
+}  // namespace lw

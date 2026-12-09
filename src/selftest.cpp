@@ -166,7 +166,7 @@ int RunSelfTest(const std::wstring& outDir, const std::wstring& videoPath) {
             double clock = 0.0;
             const double t0 = NowSeconds();
             while (clock < dur * 1.5 + 0.5 && frames < 2000) {
-                VideoSource::Status st = video.Advance(clock);
+                VideoSource::Status st = video.Advance(1.0 / 30.0);
                 if (st == VideoSource::Status::Looped) ++loops;
                 if (st == VideoSource::Status::Error) { rep.Line("FAIL video decode: %s", video.LastError().c_str()); ++failures; break; }
                 clock += 1.0 / 30.0;

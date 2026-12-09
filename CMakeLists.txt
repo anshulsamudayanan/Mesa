@@ -50,6 +50,8 @@ set(SOURCES
     src/shaders.cpp
     src/settings.cpp
     src/pause_monitor.cpp
+    src/video.cpp
+    src/tray.cpp
     src/selftest.cpp
     src/resource.rc
     ${SHADER_HEADER}
@@ -60,6 +62,7 @@ target_include_directories(LiteWall PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/gene
 target_compile_definitions(LiteWall PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 WINVER=0x0A00
+    LITEWALL_VIDEO
     LITEWALL_VERSION_STRING="${PROJECT_VERSION}"
     $<$<CONFIG:Debug>:LITEWALL_LOGGING>)
 

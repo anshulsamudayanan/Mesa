@@ -4,6 +4,7 @@
 #include "shaders.h"
 
 #include <psapi.h>
+#include <shellapi.h>
 #include <cstdio>
 
 namespace lw {
@@ -47,14 +48,18 @@ int App::Run(HINSTANCE inst, const Options& opt) {
     if (opt_.builtinOverride >= 0) { settings_.source = SourceType::Builtin; settings_.builtinIndex = opt_.builtinOverride; }
     if (!opt_.shaderOverride.empty()) { settings_.source = SourceType::ShaderFile; settings_.path = opt_.shaderOverride; }
     if (!opt_.videoOverride.empty()) { settings_.source = SourceType::Video; settings_.path = opt_.videoOverride; }
-    frameInterval_ = 1.0 / settings_.fps;
+    UpdateFrameInterval();
 
     if (!RegisterClasses()) return 1;
-    control_ = CreateWindowExW(0, kControlClass, L"LiteWall", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, inst_, this);
+    // Hidden top-level window (never shown). Not message-only: those don't
+    // receive broadcasts such as TaskbarCreated / WM_DISPLAYCHANGE, and can't
+    // own a tray menu.
+    control_ = CreateWindowExW(WS_EX_TOOLWINDOW, kControlClass, L"LiteWall", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+                               inst_, this);
     if (!control_) return 1;
     g_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
-    // Message-only windows don't get broadcasts; allow TaskbarCreated through UIPI.
     ChangeWindowMessageFilterEx(control_, g_taskbarCreatedMsg, MSGFLT_ALLOW, nullptr);
+    tray_.Create(control_, inst_);
 
     // High-resolution waitable timer (Win10 1803+) for precise, sleep-based pacing.
     timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -94,6 +99,7 @@ int App::Run(HINSTANCE inst, const Options& opt) {
 
     CancelWaitableTimer(timer_);
     pause_.Stop();
+    tray_.Destroy();
     if (!opt_.reportPath.empty()) WriteReport();
     ReleaseGpuResources();
     DestroyTargets();
@@ -151,10 +157,34 @@ LRESULT App::HandleControlMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (g_taskbarCreatedMsg && msg == g_taskbarCreatedMsg) {
         // Explorer restarted: the WorkerW/Progman we were attached to is gone.
         Log(L"TaskbarCreated: re-attaching");
+        tray_.Recreate();
         SetTimer(wnd, kTimerRebuild, 1500, nullptr);
         return 0;
     }
     switch (msg) {
+        case WM_APP_TRAY:
+            switch (LOWORD(lp)) {
+                case WM_CONTEXTMENU:
+                case NIN_SELECT:
+                case NIN_KEYSELECT: {
+                    TrayMenuState st;
+                    for (int i = 0; i < kBuiltinShaderCount; ++i) st.builtinNames.push_back(kBuiltinShaders[i].name);
+                    st.activeBuiltin = settings_.source == SourceType::Builtin ? settings_.builtinIndex : -1;
+                    st.videoActive = settings_.source == SourceType::Video;
+                    st.shaderFileActive = settings_.source == SourceType::ShaderFile;
+                    st.currentFile = settings_.path;
+                    st.fps = settings_.fps;
+                    st.paused = settings_.paused;
+                    st.pauseOnBattery = settings_.pauseOnBattery;
+                    st.pauseOnMaximized = settings_.pauseOnMaximized;
+                    st.autostart = IsAutostartEnabled();
+                    st.videoFit = static_cast<int>(settings_.videoFit);
+                    OnTrayCommand(tray_.ShowMenu(st));
+                    break;
+                }
+                default: break;
+            }
+            return 0;
         case WM_TIMER:
             if (wp == kTimerExitAfter) { KillTimer(wnd, wp); PostQuitMessage(0); }
             else if (wp == kTimerRebuild) { KillTimer(wnd, wp); RebuildAll(); }
@@ -211,9 +241,9 @@ void App::DestroyTargets() {
 bool App::CreateGpuResources() {
     if (targets_.empty() && !CreateTargets()) return false;
     if (!renderer_.CreateDevice()) return false;
-    bool bitblt = host_.RequiresBitBltSwapChain();
-    if (opt_.swapOverride == 1) bitblt = false;
-    if (opt_.swapOverride == 2) bitblt = true;
+    // Flip model everywhere (cheapest, and the only one DWM composites inside
+    // Progman on 24H2); CreateTarget falls back to bit-blt if flip fails.
+    const bool bitblt = opt_.swapOverride == 2;
     for (RenderTarget& t : targets_) {
         if (!t.swap) renderer_.CreateTarget(t, bitblt, settings_.renderScale);
     }
@@ -222,12 +252,36 @@ bool App::CreateGpuResources() {
 }
 
 void App::ReleaseGpuResources() {
+    if (video_.IsOpen()) {
+        videoResumePos_ = video_.Position();
+        video_.Close();
+    }
     for (RenderTarget& t : targets_) renderer_.ReleaseTarget(t);
     renderer_.ReleaseDevice();
 }
 
+void App::UpdateFrameInterval() {
+    double fps = settings_.fps;
+    // No point waking up more often than the video produces frames.
+    if (video_.IsOpen() && video_.FrameRate() > 1.0 && video_.FrameRate() < fps) fps = video_.FrameRate();
+    frameInterval_ = 1.0 / fps;
+}
+
 bool App::LoadSource() {
     lastError_.clear();
+    forceRedraw_ = true;
+    if (settings_.source == SourceType::Video) {
+        renderer_.ReleaseWallpaperShader();
+        const bool ok = video_.Open(settings_.path, renderer_.Device(), &lastError_);
+        if (ok && videoResumePos_ > 0.0) video_.Seek(videoResumePos_);
+        videoResumePos_ = -1.0;
+        UpdateFrameInterval();
+        if (!ok) Log(L"Video error: %hs", lastError_.c_str());
+        return ok;
+    }
+    if (video_.IsOpen()) video_.Close();
+    videoResumePos_ = -1.0;
+    UpdateFrameInterval();
     std::string body;
     ShaderLanguage lang = ShaderLanguage::Hlsl;
     if (settings_.source == SourceType::ShaderFile) {
@@ -287,6 +341,12 @@ void App::ReleaseForLongPause() {
         for (RenderTarget& t : targets_) if (t.wnd && !opt_.windowed) ShowWindow(t.wnd, SW_HIDE);
         ReleaseGpuResources();
         gpuReleased_ = true;
+    } else if (video_.IsOpen()) {
+        // Desktop still visible: keep the last frame on screen, free the decoder.
+        Log(L"Long pause: closing video decoder");
+        videoResumePos_ = video_.Position();
+        video_.Close();
+        videoClosedForPause_ = true;
     }
     // Hand unused pages back to the OS.
     SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
@@ -310,8 +370,13 @@ void App::UpdateActiveState() {
         reason = CurrentPauseReason();
     }
     const bool want = reason == PauseReason::None;
+    if (want && videoClosedForPause_) {
+        videoClosedForPause_ = false;
+        sourceError_ = !LoadSource();
+    }
     if (want && !rendering_) {
         Log(L"Resume rendering");
+        forceRedraw_ = true;
         rendering_ = true;
         KillTimer(control_, kTimerRelease);
         lastFrameTime_ = NowSeconds();
@@ -322,6 +387,114 @@ void App::UpdateActiveState() {
         rendering_ = false;
         CancelWaitableTimer(timer_);
         SetTimer(control_, kTimerRelease, static_cast<UINT>(settings_.releaseAfterSeconds) * 1000u, nullptr);
+    }
+    UpdateTooltip();
+}
+
+std::wstring App::SourceDisplayName() const {
+    if (settings_.source == SourceType::Builtin) {
+        int i = settings_.builtinIndex;
+        return (i >= 0 && i < kBuiltinShaderCount) ? kBuiltinShaders[i].name : kBuiltinShaders[0].name;
+    }
+    size_t slash = settings_.path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? settings_.path : settings_.path.substr(slash + 1);
+}
+
+void App::UpdateTooltip() {
+    std::wstring tip = L"LiteWall - " + SourceDisplayName() + L"\n";
+    tip += sourceError_ ? L"error loading wallpaper" : PauseReasonText(CurrentPauseReason());
+    tray_.SetTooltip(tip);
+}
+
+bool App::SwitchSource(SourceType type, int builtinIndex, const std::wstring& path) {
+    const Settings previous = settings_;
+    settings_.source = type;
+    settings_.builtinIndex = builtinIndex;
+    settings_.path = path;
+    if (gpuReleased_ || !renderer_.HasDevice()) {
+        settings_.Save();   // loaded when rendering resumes
+        UpdateTooltip();
+        return true;
+    }
+    videoResumePos_ = -1.0;
+    if (!LoadSource()) {
+        std::wstring msg = L"Could not load this wallpaper:\n\n";
+        msg += std::wstring(lastError_.begin(), lastError_.end());   // compiler/MF messages are ASCII
+        MessageBoxW(control_, msg.c_str(), L"LiteWall", MB_ICONWARNING | MB_OK | MB_SETFOREGROUND);
+        settings_ = previous;
+        sourceError_ = !LoadSource();
+        UpdateTooltip();
+        return false;
+    }
+    sourceError_ = false;
+    settings_.Save();
+    forceRedraw_ = true;
+    if (!rendering_) RenderFrame();   // show the new wallpaper even while paused
+    UpdateTooltip();
+    return true;
+}
+
+void App::OnTrayCommand(UINT cmd) {
+    if (cmd == 0) return;
+    if (cmd >= kCmdBuiltinBase && cmd < kCmdBuiltinBase + static_cast<UINT>(kBuiltinShaderCount)) {
+        SwitchSource(SourceType::Builtin, static_cast<int>(cmd - kCmdBuiltinBase), L"");
+        return;
+    }
+    if (cmd > kCmdFpsBase && cmd <= kCmdFpsBase + 240) {
+        settings_.fps = static_cast<int>(cmd - kCmdFpsBase);
+        UpdateFrameInterval();
+        settings_.Save();
+        return;
+    }
+    switch (cmd) {
+        case kCmdOpenVideo:
+        case kCmdOpenShader: {
+            const bool video = cmd == kCmdOpenVideo;
+            std::wstring file = BrowseForFile(control_, video);
+            if (!file.empty()) {
+                SwitchSource(video ? SourceType::Video : SourceType::ShaderFile, settings_.builtinIndex, file);
+            }
+            break;
+        }
+        case kCmdReload:
+            SwitchSource(settings_.source, settings_.builtinIndex, settings_.path);
+            break;
+        case kCmdPause:
+            settings_.paused = !settings_.paused;
+            settings_.Save();
+            EvaluatePause();
+            break;
+        case kCmdPauseOnBattery:
+            settings_.pauseOnBattery = !settings_.pauseOnBattery;
+            settings_.Save();
+            EvaluatePause();
+            break;
+        case kCmdPauseOnMaximized:
+            settings_.pauseOnMaximized = !settings_.pauseOnMaximized;
+            settings_.Save();
+            EvaluatePause();
+            break;
+        case kCmdAutostart:
+            if (!SetAutostart(!IsAutostartEnabled())) {
+                tray_.ShowError(L"LiteWall", L"Could not change the Windows startup setting.");
+            }
+            break;
+        case kCmdFitCover:
+        case kCmdFitContain:
+        case kCmdFitStretch:
+            settings_.videoFit = static_cast<VideoFit>(cmd - kCmdFitCover);
+            settings_.Save();
+            forceRedraw_ = true;
+            if (!rendering_) RenderFrame();
+            break;
+        case kCmdOpenSettingsFolder:
+            ShellExecuteW(nullptr, L"open", AppDataDirectory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        case kCmdExit:
+            PostQuitMessage(0);
+            break;
+        default:
+            break;
     }
 }
 
@@ -346,11 +519,28 @@ void App::RenderFrame() {
     lastFrameTime_ = now;
     if (rendering_) { animTime_ += dt; frameCount_ += 1.0; }
 
+    const bool isVideo = settings_.source == SourceType::Video;
+    VideoFrameView frame;
+    if (isVideo && !sourceError_ && video_.IsOpen()) {
+        VideoSource::Status st = rendering_ ? video_.Advance(dt) : VideoSource::Status::NoChange;
+        if (st == VideoSource::Status::Error) {
+            lastError_ = video_.LastError();
+            sourceError_ = true;
+        } else if (st == VideoSource::Status::NoChange && !forceRedraw_) {
+            return;   // same frame as last time: skip drawing and presenting entirely
+        }
+        video_.CurrentFrame(frame);
+    }
+    forceRedraw_ = false;
+
     for (RenderTarget& t : targets_) {
         if (t.occluded || !t.swap) continue;
-        bool drawn = !sourceError_ &&
-                     renderer_.DrawShader(t, static_cast<float>(animTime_), static_cast<float>(dt),
-                                          static_cast<float>(frameCount_));
+        bool drawn = false;
+        if (!sourceError_) {
+            drawn = isVideo ? (frame.srv0 && renderer_.DrawVideo(t, frame, settings_.videoFit))
+                            : renderer_.DrawShader(t, static_cast<float>(animTime_), static_cast<float>(dt),
+                                                   static_cast<float>(frameCount_));
+        }
         if (!drawn) renderer_.DrawBlack(t);
         if (renderer_.Present(t)) ++framesPresented_;
     }

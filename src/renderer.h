@@ -27,6 +27,7 @@ struct VideoFrameView {
     ID3D11ShaderResourceView* srv1 = nullptr;  // UV (NV12) or null
     UINT width = 0, height = 0;
     bool nv12 = true;
+    float uvMax[2] = {1.0f, 1.0f};  // picture area within a padded decoder texture
     float yuvRows[3][4] = {};  // YUV->RGB matrix rows, w = constant offset
 };
 

@@ -6,6 +6,8 @@
 #include "pause_monitor.h"
 #include "renderer.h"
 #include "settings.h"
+#include "tray.h"
+#include "video.h"
 
 #include <string>
 #include <vector>
@@ -46,6 +48,11 @@ private:
 
     void WriteReport() const;
     void RenderFrame();
+    void UpdateFrameInterval();
+    void UpdateTooltip();
+    void OnTrayCommand(UINT cmd);
+    bool SwitchSource(SourceType type, int builtinIndex, const std::wstring& path);
+    std::wstring SourceDisplayName() const;
     void ScheduleNextFrame(bool restart);
     void EvaluatePause();          // recompute occlusion + global state, then UpdateActiveState
     void UpdateActiveState();      // start/stop the frame timer based on pause state
@@ -62,6 +69,11 @@ private:
     Renderer renderer_;
     std::vector<RenderTarget> targets_;
     PauseMonitor pause_;
+    Tray tray_;
+    VideoSource video_;
+    bool videoClosedForPause_ = false;  // decoder freed during a long, visible pause
+    double videoResumePos_ = -1.0;      // seek here when the video is reopened
+    bool forceRedraw_ = true;           // present even if the video frame didn't change
     bool gpuReleased_ = false;     // device + swap chains freed, windows hidden
 
     HANDLE timer_ = nullptr;
