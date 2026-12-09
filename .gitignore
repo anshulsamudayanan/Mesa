@@ -1,0 +1,57 @@
+# Build output
+build/
+build-*/
+out/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+_deps/
+
+# Visual Studio / VS Code / CLion
+.vs/
+.vscode/
+.idea/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.suo
+*.user
+*.sdf
+*.opensdf
+*.VC.db
+*.VC.opendb
+*.ipch
+ipch/
+x64/
+Debug/
+Release/
+RelWithDebInfo/
+MinSizeRel/
+
+# Compiler artifacts
+*.obj
+*.o
+*.a
+*.lib
+*.pdb
+*.ilk
+*.exp
+*.res
+*.cso
+*.log
+
+# Executables, except those deliberately placed in releases/
+*.exe
+!releases/**/*.exe
+
+# Test output
+selftest-out/
+test-results/
+
+# OS
+Thumbs.db
+.DS_Store

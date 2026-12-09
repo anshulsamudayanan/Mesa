@@ -1,0 +1,59 @@
+// LiteWall - desktop integration: placing windows behind the desktop icons,
+// monitor enumeration, and restoring the original static wallpaper.
+#pragma once
+
+#include "common.h"
+
+#include <vector>
+
+namespace lw {
+
+struct MonitorInfo {
+    HMONITOR handle = nullptr;
+    RECT rect{};     // full monitor rect, physical pixels (per-monitor DPI aware)
+    RECT work{};     // work area (excludes taskbar)
+    UINT dpi = 96;
+    wchar_t device[32] = {};
+};
+
+std::vector<MonitorInfo> EnumerateMonitors();
+
+enum class HostMode {
+    None,
+    Legacy,       // classic: our window is a child of the WorkerW behind the icons
+    Progman24H2,  // Windows 11 24H2+: layered child of Progman, below SHELLDLL_DefView
+    Windowed,     // --window debug mode: ordinary top-level window
+};
+
+const wchar_t* HostModeName(HostMode m);
+
+class DesktopHost {
+public:
+    // Locates the window to parent wallpaper windows to. Returns false if the
+    // shell isn't available (e.g. Explorer not running).
+    bool Attach(bool windowedDebug);
+
+    HostMode Mode() const { return mode_; }
+    HWND Parent() const { return parent_; }
+    bool IsAlive() const;
+
+    // Creates a wallpaper child window covering `screenRect` (screen coords).
+    HWND CreateWallpaperWindow(const RECT& screenRect, HINSTANCE inst, const wchar_t* className);
+    // Re-positions an existing wallpaper window and fixes its Z-order.
+    void Place(HWND wnd, const RECT& screenRect) const;
+    // Bit-blt swap chains are required for layered windows (24H2 mode).
+    bool RequiresBitBltSwapChain() const { return mode_ == HostMode::Progman24H2; }
+
+private:
+    HostMode mode_ = HostMode::None;
+    HWND progman_ = nullptr;
+    HWND parent_ = nullptr;
+    HWND defView_ = nullptr;   // SHELLDLL_DefView (icons) when it lives in Progman
+    HWND workerW_ = nullptr;   // system WorkerW (24H2: kept below our windows)
+};
+
+// Remembers the current static wallpaper and forces Windows to repaint it.
+void RememberOriginalWallpaper();
+void RestoreOriginalWallpaper();
+
+}  // namespace lw
