@@ -22,8 +22,18 @@ code, WebView2 or UI framework in the app.
 | Accessibility | `flyout_uia.cpp`: UI Automation fragment providers. Buttons (Invoke), switches (Toggle), segmented controls and the wallpaper grid (Selection + SelectionItem), speed slider (RangeValue). `UIAutomationCore.dll` loads only when a client such as Narrator asks. |
 | Settings | Every control calls `FlyoutDelegate` (implemented by `App`), which applies the change to the running wallpaper and saves `settings.ini`. |
 
-Measured cost (CI, `--flyout-test`): see the latest commit touching the flyout
-and the `report-flyout.txt` in the CI `test-results` artifact.
+Measured cost (CI `--flyout-test`, Windows Server 2025, WARP, shader wallpaper
+at 30 FPS; memory is Task Manager's "Memory" = private working set):
+
+| | Idle (before opening) | Flyout open | After closing |
+|---|---|---|---|
+| Memory | 3.1 MB | 7.6 MB (+4.5 MB) | 1.4 MB |
+| CPU, whole process | 15.1 % | 14.1 % | 13.0 % |
+
+First frame 35 ms after the open request (21 ms with animations off). The CPU
+column is dominated by WARP software-rendering the wallpaper; the flyout adds
+nothing measurable. CI fails if the first frame takes 100 ms or more, or the
+flyout costs 5 MB or more.
 
 ## Design references
 
