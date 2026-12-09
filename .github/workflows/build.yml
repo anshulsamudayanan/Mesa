@@ -43,13 +43,25 @@ jobs:
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Gdi {
+              [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+              [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+              [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint rop);
+          }
+          "@
           function Save-Screen($path) {
             $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             $g = [System.Drawing.Graphics]::FromImage($bmp)
-            # CaptureBlt is required to include layered windows (our 24H2 mode).
-            $op = [System.Drawing.CopyPixelOperation]::SourceCopy -bor [System.Drawing.CopyPixelOperation]::CaptureBlt
-            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size, $op)
+            $dst = $g.GetHdc()
+            $src = [Gdi]::GetDC([IntPtr]::Zero)
+            # SRCCOPY | CAPTUREBLT: CAPTUREBLT is required to include layered windows (our 24H2 mode).
+            [Gdi]::BitBlt($dst, 0, 0, $b.Width, $b.Height, $src, $b.Left, $b.Top, 0x40CC0020) | Out-Null
+            [Gdi]::ReleaseDC([IntPtr]::Zero, $src) | Out-Null
+            $g.ReleaseHdc($dst)
             $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
             $g.Dispose(); $bmp.Dispose()
           }
