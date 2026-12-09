@@ -38,6 +38,8 @@ jobs:
           $p = Start-Process build/Release/LiteWall.exe -ArgumentList $testArgs -Wait -PassThru
           Get-Content test-results/selftest.txt
           if ($p.ExitCode -ne 0) { throw "self test failed with exit code $($p.ExitCode)" }
+          # The test clip is 320x180 (coded as 320x192): padding rows must be cropped.
+          if (-not (Select-String -Path test-results/selftest.txt -Pattern 'video: 320x180 ' -Quiet)) { throw "video picture size not taken from the display aperture" }
 
       - name: Desktop smoke test (attach behind icons, measure, screenshot)
         shell: pwsh

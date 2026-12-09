@@ -176,6 +176,17 @@ bool VideoSource::ConfigureOutput() {
             actual->GetUINT64(MF_MT_FRAME_SIZE, &size);
             width_ = static_cast<UINT>(size >> 32);
             height_ = static_cast<UINT>(size & 0xffffffff);
+            // FRAME_SIZE can be the padded coded size (e.g. 1088 for 1080p);
+            // the display aperture is the real picture.
+            MFVideoArea area{};
+            if (SUCCEEDED(actual->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, reinterpret_cast<UINT8*>(&area), sizeof(area), nullptr)) ||
+                SUCCEEDED(actual->GetBlob(MF_MT_GEOMETRIC_APERTURE, reinterpret_cast<UINT8*>(&area), sizeof(area), nullptr))) {
+                if (area.Area.cx > 0 && area.Area.cy > 0 && static_cast<UINT>(area.Area.cx) <= width_ &&
+                    static_cast<UINT>(area.Area.cy) <= height_) {
+                    width_ = static_cast<UINT>(area.Area.cx);
+                    height_ = static_cast<UINT>(area.Area.cy);
+                }
+            }
             if (SUCCEEDED(actual->GetUINT64(MF_MT_FRAME_RATE, &rate)) && (rate & 0xffffffff)) {
                 fps_ = static_cast<double>(rate >> 32) / static_cast<double>(rate & 0xffffffff);
                 if (fps_ > 0.0) frameDur_ = 1.0 / fps_;
