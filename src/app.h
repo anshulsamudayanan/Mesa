@@ -50,6 +50,7 @@ private:
     void RenderFrame();
     void UpdateFrameInterval();
     void UpdateTooltip();
+    void ReportSourceError();
     void OnTrayCommand(UINT cmd);
     bool SwitchSource(SourceType type, int builtinIndex, const std::wstring& path);
     std::wstring SourceDisplayName() const;

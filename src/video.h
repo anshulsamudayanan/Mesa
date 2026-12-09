@@ -28,7 +28,9 @@ public:
 
     ~VideoSource() { Close(); }
 
-    bool Open(const std::wstring& path, ID3D11Device* device, std::string* error);
+    // allowHardware=false forces MF's software decoder (fallback after a
+    // hardware decode failure).
+    bool Open(const std::wstring& path, ID3D11Device* device, std::string* error, bool allowHardware = true);
     void Close();
     bool IsOpen() const { return reader_ != nullptr; }
 
@@ -47,6 +49,8 @@ public:
     double FrameRate() const { return fps_; }
     double DurationSeconds() const { return duration_; }
     bool UsesHardwareDecoder() const { return hardware_; }
+    // Format of the decoded frame texture (DXGI_FORMAT number), for diagnostics.
+    int TextureFormat() const { return static_cast<int>(texFmt_); }
     const std::string& LastError() const { return error_; }
 
 private:
@@ -79,6 +83,9 @@ private:
     double lastEnd_ = 0.0;       // end time of the last decoded frame (loop length)
     bool haveFrame_ = false;
     bool mfStarted_ = false;
+    // The decoder surface behind the current frame, kept alive until the next
+    // frame replaces it so the decoder can't reuse it before our GPU copy runs.
+    IMFSample* heldSample_ = nullptr;
     std::string error_;
 };
 

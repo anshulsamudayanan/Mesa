@@ -184,8 +184,8 @@ int RunSelfTest(const std::wstring& outDir, const std::wstring& videoPath) {
             if (ok) WriteBmp(outDir + L"\\video.bmp", px, w, h);
             ok = ok && var > 1.0 && loops >= 1;
             if (!ok) ++failures;
-            rep.Line("%s video decode frames=%d loops=%d time=%.0fms variation=%.2f hw=%d", ok ? "PASS" : "FAIL",
-                     frames, loops, ms, var, video.UsesHardwareDecoder() ? 1 : 0);
+            rep.Line("%s video decode frames=%d loops=%d time=%.0fms variation=%.2f hw=%d texture_format=%d", ok ? "PASS" : "FAIL",
+                     frames, loops, ms, var, video.UsesHardwareDecoder() ? 1 : 0, video.TextureFormat());
         }
     }
 

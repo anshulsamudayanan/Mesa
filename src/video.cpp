@@ -73,7 +73,7 @@ std::string HrText(const char* what, HRESULT hr) {
 
 }  // namespace
 
-bool VideoSource::Open(const std::wstring& path, ID3D11Device* device, std::string* error) {
+bool VideoSource::Open(const std::wstring& path, ID3D11Device* device, std::string* error, bool allowHardware) {
     Close();
     if (!device) { if (error) *error = "No Direct3D device."; return false; }
     if (!MfStart()) { if (error) *error = "Media Foundation is not available on this system."; return false; }
@@ -85,7 +85,7 @@ bool VideoSource::Open(const std::wstring& path, ID3D11Device* device, std::stri
 
     // Hardware first; software decoding as a fallback (e.g. WARP / no DXVA).
     std::string err;
-    bool ok = OpenReader(path, true, &err);
+    bool ok = allowHardware && OpenReader(path, true, &err);
     if (!ok) {
         Log(L"Hardware video path failed: %hs - trying software", err.c_str());
         ok = OpenReader(path, false, &err);
@@ -99,6 +99,7 @@ bool VideoSource::Open(const std::wstring& path, ID3D11Device* device, std::stri
 }
 
 bool VideoSource::OpenReader(const std::wstring& path, bool hardware, std::string* error) {
+    SafeRelease(heldSample_);
     SafeRelease(reader_);
     SafeRelease(manager_);
     frameTex_.Reset(); srv0_.Reset(); srv1_.Reset();
@@ -108,7 +109,9 @@ bool VideoSource::OpenReader(const std::wstring& path, bool hardware, std::strin
     ComPtr<IMFAttributes> attr;
     HRESULT hr = g_mf.CreateAttributes(attr.Put(), 4);
     if (FAILED(hr)) { *error = HrText("MFCreateAttributes failed", hr); return false; }
-    attr->SetUINT32(MF_LOW_LATENCY, TRUE);   // fewer queued frames -> less memory
+    // Note: MF_LOW_LATENCY is deliberately not set. It stops the decoder from
+    // holding frames for reordering, which breaks typical B-frame encodes on
+    // some hardware decoders (black/garbled output).
     if (hardware) {
         UINT token = 0;
         hr = g_mf.CreateDXGIDeviceManager(&token, &manager_);
@@ -234,10 +237,14 @@ bool VideoSource::EnsureFrameTexture(UINT w, UINT h, DXGI_FORMAT fmt) {
     D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     sd.Texture2D.MipLevels = 1;
-    if (fmt == DXGI_FORMAT_NV12) {
-        sd.Format = DXGI_FORMAT_R8_UNORM;     // luma plane
+    if (fmt == DXGI_FORMAT_NV12 || fmt == DXGI_FORMAT_P010 || fmt == DXGI_FORMAT_P016) {
+        // 4:2:0 planar: a luma view and an interleaved chroma view. For 10/16-bit
+        // (P010/P016) the 16-bit views normalize to the same 0..1 range, so the
+        // NV12 shader and colour matrix work unchanged.
+        const bool wide = fmt != DXGI_FORMAT_NV12;
+        sd.Format = wide ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
         if (FAILED(device_->CreateShaderResourceView(frameTex_.Get(), &sd, srv0_.Put()))) return false;
-        sd.Format = DXGI_FORMAT_R8G8_UNORM;   // interleaved chroma plane
+        sd.Format = wide ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
         if (FAILED(device_->CreateShaderResourceView(frameTex_.Get(), &sd, srv1_.Put()))) return false;
     } else {
         sd.Format = fmt;
@@ -262,8 +269,19 @@ bool VideoSource::UploadSample(IMFSample* sample) {
         }
         D3D11_TEXTURE2D_DESC sd;
         src->GetDesc(&sd);
-        if (!EnsureFrameTexture(sd.Width, sd.Height, sd.Format)) return false;
+        if (!EnsureFrameTexture(sd.Width, sd.Height, sd.Format)) {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "Unsupported decoder output (DXGI format %d, %ux%u).",
+                     static_cast<int>(sd.Format), sd.Width, sd.Height);
+            error_ = buf;
+            return false;
+        }
         ctx_->CopySubresourceRegion(frameTex_.Get(), 0, 0, 0, 0, src.Get(), sub, nullptr);
+        // Hold the surface until the next frame so the decoder can't recycle it
+        // before the GPU has executed the copy.
+        sample->AddRef();
+        SafeRelease(heldSample_);
+        heldSample_ = sample;
         return true;
     }
 
@@ -312,7 +330,11 @@ bool VideoSource::ReadOne(bool& endOfStream) {
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { endOfStream = true; return true; }
         if (flags & MF_SOURCE_READERF_ERROR) { error_ = "Video stream error."; return false; }
         if (!sample) continue;   // stream tick / gap
-        if (!UploadSample(sample.Get())) { error_ = "Could not upload video frame."; return false; }
+        error_.clear();
+        if (!UploadSample(sample.Get())) {
+            if (error_.empty()) error_ = "Could not upload video frame.";
+            return false;
+        }
         LONGLONG dur = 0;
         framePts_ = static_cast<double>(ts) / 1e7;
         const double d = SUCCEEDED(sample->GetSampleDuration(&dur)) && dur > 0 ? static_cast<double>(dur) / 1e7 : frameDur_;
@@ -368,7 +390,7 @@ bool VideoSource::CurrentFrame(VideoFrameView& v) const {
     v.srv1 = srv1_.Get();
     v.width = width_;
     v.height = height_;
-    v.nv12 = texFmt_ == DXGI_FORMAT_NV12;
+    v.nv12 = texFmt_ == DXGI_FORMAT_NV12 || texFmt_ == DXGI_FORMAT_P010 || texFmt_ == DXGI_FORMAT_P016;
     // Decoder surfaces are often padded (e.g. 1088 rows for 1080p): sample only the picture.
     v.uvMax[0] = texW_ ? static_cast<float>(width_) / static_cast<float>(texW_) : 1.0f;
     v.uvMax[1] = texH_ ? static_cast<float>(height_) / static_cast<float>(texH_) : 1.0f;
@@ -378,6 +400,7 @@ bool VideoSource::CurrentFrame(VideoFrameView& v) const {
 
 void VideoSource::Close() {
     srv0_.Reset(); srv1_.Reset(); frameTex_.Reset();
+    SafeRelease(heldSample_);
     SafeRelease(reader_);
     SafeRelease(manager_);
     ctx_.Reset();

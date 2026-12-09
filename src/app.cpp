@@ -248,7 +248,16 @@ bool App::CreateGpuResources() {
         if (!t.swap) renderer_.CreateTarget(t, bitblt, settings_.renderScale);
     }
     sourceError_ = !LoadSource();
+    if (sourceError_) ReportSourceError();
     return true;
+}
+
+void App::ReportSourceError() {
+    // Never fail silently: a black wallpaper with no explanation is the worst outcome.
+    std::wstring msg(lastError_.begin(), lastError_.end());   // MF/compiler messages are ASCII
+    if (msg.empty()) msg = L"Unknown error.";
+    tray_.ShowError(L"LiteWall could not play this wallpaper", msg);
+    UpdateTooltip();
 }
 
 void App::ReleaseGpuResources() {
@@ -522,10 +531,29 @@ void App::RenderFrame() {
     const bool isVideo = settings_.source == SourceType::Video;
     VideoFrameView frame;
     if (isVideo && !sourceError_ && video_.IsOpen()) {
+        lastError_.clear();
         VideoSource::Status st = rendering_ ? video_.Advance(dt) : VideoSource::Status::NoChange;
+        if (st == VideoSource::Status::Error && video_.UsesHardwareDecoder()) {
+            // Some hardware decoders / drivers fail on particular files after
+            // opening fine. Fall back to software decoding at the same spot.
+            const double pos = video_.Position();
+            std::string hwError = video_.LastError();
+            Log(L"Hardware decode failed (%hs), switching to software", hwError.c_str());
+            std::string swError;
+            if (video_.Open(settings_.path, renderer_.Device(), &swError, false)) {
+                video_.Seek(pos);
+                UpdateFrameInterval();
+                st = video_.Advance(0.0);
+                if (st == VideoSource::Status::NoChange) st = VideoSource::Status::NewFrame;
+            } else {
+                lastError_ = "Hardware: " + hwError + " / software: " + swError;
+                st = VideoSource::Status::Error;
+            }
+        }
         if (st == VideoSource::Status::Error) {
-            lastError_ = video_.LastError();
+            if (lastError_.empty()) lastError_ = video_.LastError();
             sourceError_ = true;
+            ReportSourceError();
         } else if (st == VideoSource::Status::NoChange && !forceRedraw_) {
             return;   // same frame as last time: skip drawing and presenting entirely
         }
