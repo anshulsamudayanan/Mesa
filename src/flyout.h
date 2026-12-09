@@ -168,6 +168,14 @@ private:
     enum class Anim { None, Opening, Closing } anim_ = Anim::None;
     double animStart_ = 0.0;
     float openProgress_ = 0.0f;        // 0 hidden .. 1 fully shown
+    // Segmented controls (0 = frame rate, 1 = render scale): the selected pill
+    // slides between segments; position in segment units, -1 = none selected.
+    float segPos_[2] = {0, 0};
+    float segFrom_[2] = {0, 0};
+    double segStart_[2] = {0, 0};
+    bool animate_ = true;              // Windows "Animation effects" setting
+    float SegmentGoal(int g) const;
+    void StartSegmentAnim(int g);
     float knob_[3] = {0, 0, 0};        // switch knob positions 0..1
     double knobStart_[3] = {0, 0, 0};
     float knobFrom_[3] = {0, 0, 0};

@@ -27,6 +27,7 @@ constexpr UINT_PTR kTimerAnim = 1;
 constexpr UINT_PTR kTimerStats = 2;
 constexpr UINT WM_APP_LOADTHUMBS = WM_APP + 20;
 constexpr UINT WM_APP_UIA_ACTIVATE = WM_APP + 21;
+constexpr UINT WM_APP_FINISHCLOSE = WM_APP + 22;
 
 // --- Layout constants (DIPs at 96 DPI) ---
 constexpr float kWidth = 360.0f;
@@ -42,6 +43,7 @@ constexpr float kSwitchW = 44.0f, kSwitchH = 24.0f;
 constexpr float kRowH = 44.0f;
 constexpr double kOpenMs = 150.0;
 constexpr double kKnobMs = 120.0;
+constexpr double kSegMs = 150.0;      // segmented-control pill slide
 constexpr float kSlideDip = 8.0f;
 
 // Control ids (stable: used as UI Automation runtime ids).
@@ -79,6 +81,12 @@ void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
 double Now() { return NowSeconds(); }
 
 float EaseOut(float t) { float u = 1.0f - t; return 1.0f - u * u * u; }
+
+// Windows "Animation effects" (Settings > Accessibility > Visual effects).
+bool AnimationsEnabled() {
+    BOOL on = TRUE;
+    return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) || on != FALSE;
+}
 
 // --- colour helpers -----------------------------------------------------------
 float Channel(UINT32 rgb, int shift) { return static_cast<float>((rgb >> shift) & 0xFF) / 255.0f; }
@@ -222,6 +230,8 @@ bool Flyout::Open(HINSTANCE inst, const RECT& anchor, bool keepOpenOnFocusLoss) 
         knob_[i] = knobFrom_[i] = on ? 1.0f : 0.0f;
         knobStart_[i] = 0.0;
     }
+    animate_ = AnimationsEnabled();
+    for (int g = 0; g < 2; ++g) segPos_[g] = segFrom_[g] = SegmentGoal(g);
     LoadTheme();
     Layout();
 
@@ -231,14 +241,21 @@ bool Flyout::Open(HINSTANCE inst, const RECT& anchor, bool keepOpenOnFocusLoss) 
     ApplyWindowFrame();
     if (!CreateDeviceResources()) { DestroyWindow(wnd_); return false; }
 
-    anim_ = Anim::Opening;
-    animStart_ = Now();
-    openProgress_ = 0.0f;
-    Position(kSlideDip);
+    if (animate_) {
+        anim_ = Anim::Opening;
+        animStart_ = Now();
+        openProgress_ = 0.0f;
+        Position(kSlideDip);
+    } else {
+        anim_ = Anim::None;      // animations off: appear in place, fully drawn
+        openProgress_ = 1.0f;
+        Position(0.0f);
+        PostMessageW(wnd_, WM_APP_LOADTHUMBS, 0, 0);
+    }
     ShowWindow(wnd_, SW_SHOW);
     SetForegroundWindow(wnd_);
     UpdateWindow(wnd_);          // first frame right away
-    StartAnimationTimer();
+    if (animate_) StartAnimationTimer();
     SetTimer(wnd_, kTimerStats, 1000, nullptr);
     // Thumbnails load once the open animation has finished (see Tick), so a
     // first-time render of a thumbnail can't stall the animation.
@@ -247,6 +264,13 @@ bool Flyout::Open(HINSTANCE inst, const RECT& anchor, bool keepOpenOnFocusLoss) 
 
 void Flyout::Close() {
     if (!wnd_ || anim_ == Anim::Closing) return;
+    if (!animate_) {
+        // No animation: destroy on the next message (Close can be called from
+        // inside this window's own WM_ACTIVATE).
+        anim_ = Anim::Closing;
+        PostMessageW(wnd_, WM_APP_FINISHCLOSE, 0, 0);
+        return;
+    }
     anim_ = Anim::Closing;
     animStart_ = Now() - (1.0 - static_cast<double>(openProgress_)) * kOpenMs / 1000.0;
     StartAnimationTimer();
@@ -273,6 +297,9 @@ void Flyout::Refresh() {
             knobStart_[i] = Now();
             StartAnimationTimer();
         }
+    }
+    for (int g = 0; g < 2; ++g) {
+        if (SegmentGoal(g) != segPos_[g]) StartSegmentAnim(g);
     }
     if (oldPaused != model_.paused) FlyoutUiaRaiseName(uiaOwner_, kIdPause);
     if (model_.tiles.size() != oldTiles) {
@@ -687,31 +714,48 @@ void Flyout::Paint() {
                 break;
             }
             case Kind::Segment: {
+                // The whole control is drawn once, at its first segment.
                 const bool first = c.id == kIdFps0 || c.id == kIdScale0;
-                if (first) {
-                    // Card background (once) and the row label + track.
-                    if (c.id == kIdFps0) {
-                        const float cardTop = c.y - kTrackPad - kCardPad;
-                        const float cardH = (kSegH + 2 * kTrackPad) * 2 + 12.0f * 2 + 20.0f + 8.0f + 20.0f + 2 * kCardPad;
-                        rt_->FillRoundedRectangle(rr(kPad, cardTop, kInnerW, cardH, 8.0f), color(p.neutral, p.cardA));
-                    }
-                    const float trackX = c.x - kTrackPad, trackY = c.y - kTrackPad;
-                    text(c.id == kIdFps0 ? L"Frame rate" : L"Render scale", fmtRow_, kPad + kCardPad, trackY, 140.0f,
-                         kSegH + 2 * kTrackPad, p.text1, 1.0f);
-                    rt_->FillRoundedRectangle(rr(trackX, trackY, 3 * kSegW + 2 * kTrackPad, kSegH + 2 * kTrackPad, 6.0f),
-                                              color(p.track, p.trackA));
+                if (!first) break;
+                const int g = c.group == kGroupFps ? 0 : 1;
+                if (g == 0) {
+                    const float cardTop = c.y - kTrackPad - kCardPad;
+                    const float cardH = (kSegH + 2 * kTrackPad) * 2 + 12.0f * 2 + 20.0f + 8.0f + 20.0f + 2 * kCardPad;
+                    rt_->FillRoundedRectangle(rr(kPad, cardTop, kInnerW, cardH, 8.0f), color(p.neutral, p.cardA));
                 }
-                const bool sel = IsSelected(c);
-                wchar_t label[16];
-                if (c.group == kGroupFps) swprintf(label, 16, L"%d", c.value);
-                else swprintf(label, 16, L"%d%%", c.value);
-                if (sel) {
-                    rt_->FillRoundedRectangle(rr(c.x, c.y, c.w, c.h, 5.0f),
-                                              color(st == 2 ? accentPressed_ : (st == 1 ? accentHover_ : accent_), 1.0f));
-                    text(label, fmtSegBold_, c.x, c.y, c.w, c.h, kOnAccentText, 1.0f, DWRITE_TEXT_ALIGNMENT_CENTER);
-                } else {
-                    if (st) rt_->FillRoundedRectangle(rr(c.x, c.y, c.w, c.h, 5.0f), color(p.neutral, st == 2 ? 0.04f : 0.08f));
-                    text(label, fmtSeg_, c.x, c.y, c.w, c.h, p.text1, 1.0f, DWRITE_TEXT_ALIGNMENT_CENTER);
+                const float trackX = c.x - kTrackPad, trackY = c.y - kTrackPad;
+                const float trackW = 3 * kSegW + 2 * kTrackPad, trackH = kSegH + 2 * kTrackPad;
+                text(g == 0 ? L"Frame rate" : L"Render scale", fmtRow_, kPad + kCardPad, trackY, 140.0f, trackH, p.text1, 1.0f);
+                rt_->FillRoundedRectangle(rr(trackX, trackY, trackW, trackH, 6.0f), color(p.track, p.trackA));
+                // Hairline edge so the track reads on any acrylic tint.
+                rt_->DrawRoundedRectangle(rr(trackX + 0.5f, trackY + 0.5f, trackW - 1.0f, trackH - 1.0f, 5.5f),
+                                          color(p.neutral, 0.06f), 1.0f);
+                wchar_t labels[3][16];
+                int selState = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const Control& sc = controls_[idx + static_cast<size_t>(k)];
+                    if (c.group == kGroupFps) swprintf(labels[k], 16, L"%d", sc.value);
+                    else swprintf(labels[k], 16, L"%d%%", sc.value);
+                    const int sst = stateIndex(i + k);
+                    if (IsSelected(sc)) { selState = sst; continue; }
+                    // Unselected: hover lifts the text and adds a faint wash.
+                    if (sst) rt_->FillRoundedRectangle(rr(sc.x, sc.y, sc.w, sc.h, 5.0f),
+                                                       color(p.neutral, sst == 2 ? 0.03f : 0.06f));
+                    text(labels[k], fmtSeg_, sc.x, sc.y, sc.w, sc.h, sst ? p.text1 : p.text2, 1.0f,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+                }
+                if (segPos_[g] >= 0.0f) {
+                    // Sliding pill; the dark labels are drawn clipped to it, so the
+                    // text colour flips exactly at the pill's edge while it moves.
+                    const float px = c.x + segPos_[g] * kSegW;
+                    rt_->FillRoundedRectangle(rr(px, c.y, kSegW, kSegH, 5.0f),
+                                              color(selState == 2 ? accentPressed_ : (selState == 1 ? accentHover_ : accent_), 1.0f));
+                    rt_->PushAxisAlignedClip(D2D1::RectF(px, c.y, px + kSegW, c.y + kSegH), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    for (int k = 0; k < 3; ++k) {
+                        const Control& sc = controls_[idx + static_cast<size_t>(k)];
+                        text(labels[k], fmtSegBold_, sc.x, sc.y, sc.w, sc.h, kOnAccentText, 1.0f, DWRITE_TEXT_ALIGNMENT_CENTER);
+                    }
+                    rt_->PopAxisAlignedClip();
                 }
                 break;
             }
@@ -723,19 +767,29 @@ void Flyout::Paint() {
                 text(v, fmtSub_, c.x + c.w - 80.0f, ly, 80.0f, 20.0f, p.text2, 1.0f, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 const float cyc = c.y + 18.0f;
                 const float t = static_cast<float>((model_.speed - 0.25) / 1.75);
-                const float knobR = 10.0f;
+                const float knobR = 9.0f;
                 const float x0 = c.x + knobR, x1 = c.x + c.w - knobR;
                 const float kx = x0 + (x1 - x0) * t;
                 rt_->FillRoundedRectangle(rr(x0, cyc - 2.0f, x1 - x0, 4.0f, 2.0f), color(p.neutral, p.railA));
                 rt_->FillRoundedRectangle(rr(x0, cyc - 2.0f, kx - x0, 4.0f, 2.0f), color(accent_, 1.0f));
-                rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, cyc), knobR, knobR), color(p.thumbOuter, 1.0f));
-                rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(kx, cyc), knobR - 0.5f, knobR - 0.5f), color(p.neutral, 0.12f), 1.0f);
-                const float inner = st == 2 || draggingSlider_ ? 5.0f : (st == 1 ? 7.0f : 6.0f);
-                rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, cyc), inner, inner), color(accent_, 1.0f));
+                // Ring thumb: panel-coloured centre, accent ring. Hover adds a soft
+                // halo; pressed/dragging thickens the ring.
+                const bool down = st == 2 || draggingSlider_;
+                if (st == 1 || down) {
+                    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, cyc), knobR + 4.0f, knobR + 4.0f),
+                                     color(accent_, down ? 0.22f : 0.14f));
+                }
+                const float ring = down ? 3.0f : 2.0f;
+                rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, cyc), knobR - 1.0f, knobR - 1.0f), color(p.solidPanel, 1.0f));
+                rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(kx, cyc), knobR - ring / 2.0f, knobR - ring / 2.0f),
+                                 color(accent_, 1.0f), ring);
                 break;
             }
             case Kind::Switch: {
                 const int k = c.value;
+                // Whole row is the target: soft row highlight on hover/press.
+                if (st) rt_->FillRoundedRectangle(rr(c.x - 6.0f, c.y, c.w + 12.0f, c.h, 6.0f),
+                                                  color(p.neutral, st == 2 ? 0.03f : 0.05f));
                 text(kSwitchLabels[k], fmtRow_, c.x, c.y + 5.0f, c.w - kSwitchW - 12.0f, 18.0f, p.text1, 1.0f);
                 text(kSwitchHints[k], fmtHint_, c.x, c.y + 23.0f, c.w - kSwitchW - 12.0f, 16.0f, p.hint, 1.0f);
                 const float sx = c.x + c.w - kSwitchW, sy = c.y + (c.h - kSwitchH) / 2.0f;
@@ -743,7 +797,6 @@ void Flyout::Paint() {
                 const D2D1_ROUNDED_RECT track = rr(sx, sy, kSwitchW, kSwitchH, kSwitchH / 2.0f);
                 // Off look fades out while the on look fades in (120 ms).
                 if (kv < 1.0f) {
-                    if (st) rt_->FillRoundedRectangle(track, color(p.neutral, 0.06f * (1.0f - kv)));
                     rt_->DrawRoundedRectangle(rr(sx + 0.5f, sy + 0.5f, kSwitchW - 1.0f, kSwitchH - 1.0f, kSwitchH / 2.0f - 0.5f),
                                               color(p.switchOff, 1.0f - kv), 1.0f);
                 }
@@ -763,7 +816,7 @@ void Flyout::Paint() {
                     const float dy = c.y - 12.0f - 1.0f;
                     rt_->FillRectangle(D2D1::RectF(kPad, dy, kWidth - kPad, dy + 1.0f), color(p.neutral, 0.08f));
                     wchar_t s[64];
-                    swprintf(s, 64, L"%.0f fps   %.1f%% CPU   %.0f MB", stats_.fps, stats_.cpuPercent, stats_.memoryMB);
+                    swprintf(s, 64, L"%.0f fps  \x00B7  %.1f%% CPU  \x00B7  %.0f MB", stats_.fps, stats_.cpuPercent, stats_.memoryMB);
                     IDWriteTextLayout* layout = nullptr;
                     fmtSub_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     if (SUCCEEDED(dwrite_->CreateTextLayout(s, static_cast<UINT32>(wcslen(s)), fmtSub_, 220.0f, 36.0f, &layout))) {
@@ -788,7 +841,8 @@ void Flyout::Paint() {
         float radius = 6.0f;
         if (c.kind == Kind::PauseButton) radius = 24.0f;
         else if (c.kind == Kind::Tile || c.kind == Kind::AddTile || c.kind == Kind::Switch) radius = 10.0f;
-        rt_->DrawRoundedRectangle(rr(c.x - 2.0f, c.y - 2.0f, c.w + 4.0f, c.h + 4.0f, radius), color(accent_, 1.0f), 2.0f);
+        const float ex = c.kind == Kind::Switch ? 8.0f : 2.0f;
+        rt_->DrawRoundedRectangle(rr(c.x - ex, c.y - 2.0f, c.w + 2 * ex, c.h + 4.0f, radius), color(accent_, 1.0f), 2.0f);
     }
 
     HRESULT hr = rt_->EndDraw();
@@ -814,6 +868,21 @@ void Flyout::StartAnimationTimer() {
     SetTimer(wnd_, kTimerAnim, 10, nullptr);   // only while something animates
 }
 
+float Flyout::SegmentGoal(int g) const {
+    const int* values = g == 0 ? kFpsValues : kScaleValues;
+    const int current = g == 0 ? model_.fps : model_.renderScalePercent;
+    for (int k = 0; k < 3; ++k) {
+        if (values[k] == current) return static_cast<float>(k);
+    }
+    return -1.0f;
+}
+
+void Flyout::StartSegmentAnim(int g) {
+    segFrom_[g] = segPos_[g];
+    segStart_[g] = Now();
+    StartAnimationTimer();
+}
+
 void Flyout::Tick() {
     const double now = Now();
     bool active = false;
@@ -835,8 +904,16 @@ void Flyout::Tick() {
         const float goal = target[i] ? 1.0f : 0.0f;
         if (knob_[i] == goal) continue;
         float t = static_cast<float>((now - knobStart_[i]) * 1000.0 / kKnobMs);
-        if (t >= 1.0f) knob_[i] = goal;
+        if (t >= 1.0f || !animate_) knob_[i] = goal;
         else { knob_[i] = knobFrom_[i] + (goal - knobFrom_[i]) * EaseOut(t); active = true; }
+    }
+    for (int g = 0; g < 2; ++g) {
+        const float goal = SegmentGoal(g);
+        if (segPos_[g] == goal) continue;
+        const float t = static_cast<float>((now - segStart_[g]) * 1000.0 / kSegMs);
+        // Nothing selected on one side (e.g. 24 FPS from the menu): no slide.
+        if (t >= 1.0f || !animate_ || goal < 0.0f || segFrom_[g] < 0.0f) segPos_[g] = goal;
+        else { segPos_[g] = segFrom_[g] + (goal - segFrom_[g]) * EaseOut(t); active = true; }
     }
     Invalidate();
     if (!active) {
@@ -978,10 +1055,16 @@ void Flyout::HandleKey(WPARAM key) {
             break;
         }
         case VK_HOME:
-            if (c && c->kind == Kind::Slider) SetSpeedFromUia(0.25);
-            break;
         case VK_END:
-            if (c && c->kind == Kind::Slider) SetSpeedFromUia(2.0);
+            if (c && c->kind == Kind::Slider) SetSpeedFromUia(key == VK_HOME ? 0.25 : 2.0);
+            if (c && c->kind == Kind::Segment) {
+                // Jump to the first / last segment of the group.
+                const int base = c->group == kGroupFps ? kIdFps0 : kIdScale0;
+                const int target = base + (key == VK_HOME ? 0 : 2);
+                for (size_t n = 0; n < controls_.size(); ++n) {
+                    if (controls_[n].id == target) { SetFocus(static_cast<int>(n), true); ActivateControl(static_cast<int>(n)); }
+                }
+            }
             break;
         case VK_RETURN:
         case VK_SPACE:
@@ -1037,6 +1120,7 @@ void Flyout::ActivateControl(int index) {
             if (c.group == kGroupFps) delegate_->SetFps(c.value);
             else delegate_->SetRenderScale(c.value);
             model_ = delegate_->GetFlyoutModel();
+            StartSegmentAnim(c.group == kGroupFps ? 0 : 1);
             FlyoutUiaRaiseSelected(uiaOwner_, c.id);
             Invalidate();
             break;
@@ -1181,6 +1265,14 @@ LRESULT Flyout::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == kTimerAnim) Tick();
             else if (wp == kTimerStats) { stats_ = delegate_->GetFlyoutStats(); Invalidate(); }
             return 0;
+        case WM_APP_FINISHCLOSE:
+            FinishClose();
+            return 0;
+        case WM_DWMCOLORIZATIONCOLORCHANGED:
+            // Accent colour changed: follow it live.
+            LoadTheme();
+            Invalidate();
+            return 0;
         case WM_APP_LOADTHUMBS:
             LoadThumbnails();
             return 0;
@@ -1191,6 +1283,7 @@ LRESULT Flyout::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_SETTINGCHANGE:
+            if (wp == SPI_SETCLIENTAREAANIMATION) animate_ = AnimationsEnabled();
             if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
                 LoadTheme();
                 ApplyWindowFrame();

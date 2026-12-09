@@ -117,6 +117,10 @@ taken from `// name:` comments).
   radius only exists in the Win10 hand-drawn fallback.
 - The acrylic backdrop is not faded (a layered window would lose it); the
   content fades and slides over 150 ms.
+- All animations (open/close, segmented pill slide, switch knob) are skipped
+  when Windows "Animation effects" is off (`SPI_GETCLIENTAREAANIMATION`).
+- Design references (21st.dev, reference only, never copied into the repo) and
+  the flyout's architecture: `docs/architecture.md`.
 - Thumbnails: `App::GetThumbnail` renders once (shader: `Renderer::RenderShaderToPixels`;
   video: a second `VideoSource`) and caches raw BGRA in `%APPDATA%\Mesa\thumbs`.
   They load after the open animation finishes.
