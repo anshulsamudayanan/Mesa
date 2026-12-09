@@ -56,6 +56,12 @@ wallpaper grid, Enter / Space) and exposed to Narrator through UI Automation.
 It exists only while open: its window, Direct2D/DirectWrite objects and
 thumbnails are freed on close.
 
+Measured in CI (`--flyout-test`, Windows Server 2025, no GPU): first frame
+52-73 ms after the click; Task Manager memory (private working set) 3.1 MB
+before opening, 7.8 MB while open, 1.5 MB after closing; process CPU unchanged
+while open (the CPU figure there is WARP rendering the wallpaper in software,
+so it says nothing about a real GPU).
+
 Hover the icon to see the current wallpaper and whether it is running or why it
 is paused.
 
